@@ -1072,5 +1072,27 @@ class IntegrationReportTests(unittest.TestCase):
                                             self.HEAD)["reasons"], ["branch_protection_unverified"])
 
 
+    def test_repair_report_is_bounded_and_report_only(self):
+        from cursor_delivery_cycle import repair_report
+        doc = self._doc()
+        doc["spec"]["policy"]["max_repairs"] = 1
+        doc["progress"] = {str(TASK.issue): {"state": "RUNNING", "evidence": {}}}
+        failed = {"status": "REJECTED", "reason": "required_ci_failed"}
+        verifying = {"phase": "VERIFYING"}
+        self.assertEqual(repair_report(doc, TASK, verifying, failed)["decision"], "REPAIR")
+        doc["progress"][str(TASK.issue)]["evidence"] = {"repairs_used": 1}
+        self.assertEqual(repair_report(doc, TASK, verifying, failed)["reason"],
+                         "repair_budget_exhausted")
+        doc["progress"][str(TASK.issue)]["evidence"] = {}
+        self.assertEqual(repair_report(doc, TASK, {"phase": "RUNNING"}, failed)["reason"],
+                         "ambiguous_provider_state")
+        self.assertEqual(repair_report(doc, TASK, verifying,
+                                       {"reason": "pr_scope_violation"})["decision"], "STOP")
+        self.assertEqual(repair_report(None, TASK, verifying, failed)["decision"], "STOP")
+        doc["spec"]["policy"]["max_repairs"] = 0  # the accepted hv-batch-1 policy
+        self.assertEqual(repair_report(doc, TASK, verifying, failed)["reason"],
+                         "repair_budget_exhausted")
+
+
 if __name__ == "__main__":
     unittest.main()
