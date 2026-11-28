@@ -7,11 +7,11 @@
  },
  "control": {
   "changed_by": {
-   "action": "submit",
+   "action": "stop",
    "actor": "DaniilSydorenko",
-   "workflow_run_id": "46181346461"
+   "workflow_run_id": "46182032360"
   },
-  "state": "ACTIVE"
+  "state": "STOPPED"
  },
  "progress": {
   "232": {
@@ -19,7 +19,7 @@
    "state": "PENDING"
   }
  },
- "revision": 1,
+ "revision": 2,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": false,
