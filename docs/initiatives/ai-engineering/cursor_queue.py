@@ -38,6 +38,13 @@ PRIVATE_REPOSITORIES = frozenset({
     "DaniilSydorenko/listing-kit",
     "DaniilSydorenko/engineering-handbook",
 })
+# Bounded authorization policy: part of the spec, so bound to its digest and to
+# the reviewer-gated run that authorized it; mutable progress can never widen it.
+POLICY_KEYS = {"expires_at", "max_repairs", "integration", "continuation", "risk"}
+INTEGRATIONS = ("owner_only", "low_risk_auto")  # low_risk_auto stays inert until activated (#231)
+CONTINUATIONS = ("single", "sequential")
+EXPIRY = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+CONTROL_STATES = ("ACTIVE", "PAUSED", "STOPPED")
 STATES = ("PENDING", "RUNNING", "DONE", "BLOCKED")
 # Progress moves forward only; BLOCKED is terminal until the owner submits a new spec.
 TRANSITIONS = {"PENDING": {"RUNNING", "BLOCKED"}, "RUNNING": {"DONE", "BLOCKED"},
@@ -80,7 +87,7 @@ def validate_spec(spec: Any) -> tuple[CursorTask, ...]:
     try:
         if (not isinstance(spec, dict) or set(spec) != {
                 "schema", "queue_id", "repository", "default_branch", "model",
-                "accept_subagent_risk", "max_launches", "tasks"}
+                "accept_subagent_risk", "max_launches", "tasks", "policy"}
                 or spec["schema"] != SCHEMA
                 or not isinstance(spec["queue_id"], str) or not QUEUE_ID.fullmatch(spec["queue_id"])
                 or spec["repository"] not in ALLOWED_REPOSITORIES
@@ -93,6 +100,13 @@ def validate_spec(spec: Any) -> tuple[CursorTask, ...]:
                 or not isinstance(spec["tasks"], list) or not 0 < len(spec["tasks"]) <= MAX_TASKS
                 or not 0 < spec["max_launches"] <= len(spec["tasks"])):
             raise QueueError("queue spec shape invalid")
+        pol = spec["policy"]
+        if (not isinstance(pol, dict) or set(pol) != POLICY_KEYS
+                or not isinstance(pol["expires_at"], str) or not EXPIRY.fullmatch(pol["expires_at"])
+                or type(pol["max_repairs"]) is not int or not 0 <= pol["max_repairs"] <= 1
+                or pol["integration"] not in INTEGRATIONS
+                or pol["continuation"] not in CONTINUATIONS or pol["risk"] != "low_only"):
+            raise QueueError("queue policy invalid")
         issues = []
         for t in spec["tasks"]:
             if (not isinstance(t, dict) or not set(t) <= {
@@ -141,7 +155,8 @@ def _check_authorization(auth: Any, digest: str) -> None:
 
 def validate_document(doc: Any) -> tuple[CursorTask, ...]:
     if not isinstance(doc, dict) or set(doc) != {"schema", "spec", "spec_digest",
-                                                  "authorization", "progress", "revision"}:
+                                                  "authorization", "progress", "revision",
+                                                  "control"}:
         raise QueueError("queue document shape invalid")
     if doc["schema"] != SCHEMA or type(doc["revision"]) is not int or doc["revision"] < 1:
         raise QueueError("queue document schema or revision invalid")
@@ -149,6 +164,10 @@ def validate_document(doc: Any) -> tuple[CursorTask, ...]:
     if doc["spec_digest"] != spec_digest(doc["spec"]):
         raise QueueError("queue spec digest mismatch")
     _check_authorization(doc["authorization"], doc["spec_digest"])
+    ctl = doc["control"]
+    if (not isinstance(ctl, dict) or set(ctl) != {"state", "changed_by"}
+            or ctl["state"] not in CONTROL_STATES or not isinstance(ctl["changed_by"], dict)):
+        raise QueueError("queue control invalid")
     progress = doc["progress"]
     if (not isinstance(progress, dict)
             or set(progress) != {str(t.issue) for t in tasks}
@@ -227,6 +246,8 @@ def submit(store: Any, spec: dict[str, Any], *, workflow_run_id: str, actor: str
                              "actor": actor, "environment": "ai-eng-lease-owner"},
            "progress": {str(t["issue"]): {"state": "PENDING", "evidence": {}}
                         for t in spec["tasks"]},
+           "control": {"state": "ACTIVE", "changed_by": {"workflow_run_id": workflow_run_id,
+                                                         "actor": actor, "action": "submit"}},
            "revision": (current_rev or 0) + 1}
     _write(store, observed, doc)
     return doc
@@ -245,6 +266,8 @@ def reorder(store: Any, issue_order: list[int], *, workflow_run_id: str, actor: 
     current = load(store, observed)
     if current is None or current["revision"] != expected_queue_revision:
         raise QueueError("stale queue revision")
+    if current["control"]["state"] == "STOPPED":
+        raise QueueError("queue is stopped; submit a new spec")
     old = current["spec"]["tasks"]
     by_issue = {t["issue"]: t for t in old}
     if sorted(issue_order) != sorted(by_issue) or len(set(issue_order)) != len(issue_order):
@@ -294,3 +317,33 @@ def set_progress(store: Any, issue: int, state: str, evidence: Mapping[str, Any]
             continue
     raise QueueError("queue progress write kept conflicting; stop")
 
+
+
+CONTROL_ACTIONS = {"pause": ("PAUSED", {"ACTIVE"}), "resume": ("ACTIVE", {"PAUSED"}),
+                   "stop": ("STOPPED", {"ACTIVE", "PAUSED"})}
+
+
+def set_control(store: Any, action: str, *, workflow_run_id: str, actor: str,
+                expected_queue_revision: int) -> dict[str, Any]:
+    """Owner pause / resume / stop. Allowed in any lease phase (a stop must work
+    mid-run); never touches the spec, its digest, the authorization or progress.
+    STOPPED is terminal: only a new reviewer-gated spec starts anything again.
+    """
+    if action not in CONTROL_ACTIONS:
+        raise QueueError("unknown queue control action")
+    target, allowed_from = CONTROL_ACTIONS[action]
+    observed = store.read()
+    current = load(store, observed)
+    if current is None or current["revision"] != expected_queue_revision:
+        raise QueueError("stale queue revision")
+    state = current["control"]["state"]
+    if state == target:
+        return current  # idempotent retry
+    if state not in allowed_from:
+        raise QueueError(f"cannot {action} a queue that is {state}")
+    doc = copy.deepcopy(current)
+    doc["control"] = {"state": target, "changed_by": {"workflow_run_id": workflow_run_id,
+                                                      "actor": actor, "action": action}}
+    doc["revision"] = current["revision"] + 1
+    _write(store, observed, doc)
+    return doc

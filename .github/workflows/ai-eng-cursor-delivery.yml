@@ -11,10 +11,10 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'advance = next lifecycle step; reject = owner-authorized rejected release; submit-queue / reorder-queue = owner queue change (#226)'
+        description: 'advance = next lifecycle step; reject = owner-authorized rejected release; submit-queue / reorder-queue / control-queue = owner queue change (#226, #230)'
         required: true
         type: choice
-        options: ['advance', 'reject', 'submit-queue', 'reorder-queue']
+        options: ['advance', 'reject', 'submit-queue', 'reorder-queue', 'control-queue']
       queue_repository:
         description: 'submit-queue: target repository (public targets only; private repositories are not selectable)'
         type: choice
@@ -41,12 +41,17 @@ on:
         type: string
         required: false
       queue_request:
-        description: 'submit-queue: JSON {queue_id, issues, allowed_paths, dependencies?, accept_subagent_risk?, max_launches?}'
+        description: 'submit-queue: JSON {queue_id, issues, allowed_paths, dependencies?, accept_subagent_risk?, max_launches?, ttl_hours?, max_repairs?, integration?, continuation?}'
         type: string
         required: false
       expected_queue_revision:
         description: 'submit-queue / reorder-queue: queue revision you reviewed (none = no queue yet)'
         type: string
+        required: false
+      queue_control:
+        description: 'control-queue: pause / resume / stop (stop is terminal; any lease phase)'
+        type: choice
+        options: ['pause', 'resume', 'stop']
         required: false
       issue_order:
         description: 'reorder-queue: comma-separated new issue order (PENDING tasks only move)'
@@ -121,6 +126,7 @@ jobs:
           INPUT_QUEUE_REPOSITORY: ${{ inputs.queue_repository }}
           INPUT_EXPECTED_QUEUE_REVISION: ${{ inputs.expected_queue_revision }}
           INPUT_ISSUE_ORDER: ${{ inputs.issue_order }}
+          INPUT_QUEUE_CONTROL: ${{ inputs.queue_control }}
         run: |
           set -euo pipefail
           args=("$INPUT_ACTION")
@@ -130,6 +136,8 @@ jobs:
             args+=(--max-steps 8)
           elif [ "$INPUT_ACTION" = "submit-queue" ]; then
             args+=(--request-json "$INPUT_QUEUE_REQUEST" --repository "$INPUT_QUEUE_REPOSITORY" --expected-queue-revision "${INPUT_EXPECTED_QUEUE_REVISION:-none}")
+          elif [ "$INPUT_ACTION" = "control-queue" ]; then
+            args+=(--control "$INPUT_QUEUE_CONTROL" --expected-queue-revision "$INPUT_EXPECTED_QUEUE_REVISION")
           elif [ "$INPUT_ACTION" = "reorder-queue" ]; then
             args+=(--issue-order "$INPUT_ISSUE_ORDER" --expected-queue-revision "$INPUT_EXPECTED_QUEUE_REVISION")
           else

@@ -8,6 +8,7 @@ registry. Issue text is never parsed as authority; it is read only to BLOCK.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 import cursor_queue as q
@@ -41,11 +42,12 @@ def _referencing_open_prs(open_prs: list[Any], issue: int) -> list[int]:
                   and pattern.search(f"{p.get('title') or ''}\n{p.get('body') or ''}"))
 
 
-def build_spec(gh: Any, request: Any) -> dict[str, Any]:
+def build_spec(gh: Any, request: Any, *, now: datetime | None = None) -> dict[str, Any]:
     """Owner request -> full queue spec, or QueueError (nothing written)."""
     if not isinstance(request, dict) or not set(request) <= {
             "queue_id", "repository", "issues", "allowed_paths", "dependencies",
-            "accept_subagent_risk", "max_launches"}:
+            "accept_subagent_risk", "max_launches", "ttl_hours", "max_repairs",
+            "integration", "continuation"}:
         raise q.QueueError("queue request shape invalid")
     repository = request.get("repository")
     if repository not in q.ALLOWED_REPOSITORIES:
@@ -87,6 +89,7 @@ def build_spec(gh: Any, request: Any) -> dict[str, Any]:
         "default_branch": branch, "model": DEFAULT_MODEL,
         "accept_subagent_risk": request.get("accept_subagent_risk", False),
         "max_launches": request.get("max_launches", len(issues)),
+        "policy": policy_from_request(request, now),
         "tasks": [{"issue": n, "order": i + 1, "allowed_paths": paths[str(n)],
                    "required_checks": checks, "dependencies": deps.get(str(n), [])}
                   for i, n in enumerate(issues)],
@@ -95,8 +98,35 @@ def build_spec(gh: Any, request: Any) -> dict[str, Any]:
     return spec
 
 
-def dispatch_gate(doc: Mapping[str, Any], task: CursorTask) -> str | None:
+def policy_from_request(request: Mapping[str, Any], now: datetime | None) -> dict[str, Any]:
+    """Finite authorization window and limits; defaults are the most restrictive."""
+    ttl = request.get("ttl_hours", 24)
+    if type(ttl) is not int or not 1 <= ttl <= 168:
+        raise q.QueueError("ttl_hours must be an integer 1..168")
+    start = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+    return {"expires_at": (start + timedelta(hours=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "max_repairs": request.get("max_repairs", 0),
+            "integration": request.get("integration", "owner_only"),
+            "continuation": request.get("continuation", "single"), "risk": "low_only"}
+
+
+def authorization_gate(doc: Mapping[str, Any], now: datetime | None = None) -> str | None:
+    """Why NOTHING may start under this queue now (control, expiry), or None."""
+    state = doc["control"]["state"]
+    if state != "ACTIVE":
+        return "queue_" + state.lower()
+    expires = datetime.strptime(doc["spec"]["policy"]["expires_at"], "%Y-%m-%dT%H:%M:%SZ")
+    if (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None) >= expires:
+        return "queue_authorization_expired"
+    return None
+
+
+def dispatch_gate(doc: Mapping[str, Any], task: CursorTask,
+                  now: datetime | None = None) -> str | None:
     """Why a NEW dispatch for ``task`` must not start now, or None."""
+    blocked = authorization_gate(doc, now)
+    if blocked is not None:
+        return blocked
     head = q.next_task(doc)
     if head is None:
         return "queue_complete"
