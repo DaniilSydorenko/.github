@@ -19,6 +19,7 @@ import json
 import re
 from typing import Any, Mapping
 
+from control_plane import private_targets_allowed
 from cursor_tasks import DEFAULT_MODEL, CursorTask, validate_registry
 from github_ref_lease import LeaseError, RefConflict, Snapshot
 
@@ -38,6 +39,13 @@ PRIVATE_REPOSITORIES = frozenset({
     "DaniilSydorenko/listing-kit",
     "DaniilSydorenko/engineering-handbook",
 })
+
+
+def private_refused(repository: str) -> bool:
+    """Private targets are refused unless the control plane itself is private (#232)."""
+    return repository in PRIVATE_REPOSITORIES and not private_targets_allowed()
+
+
 # Bounded authorization policy: part of the spec, so bound to its digest and to
 # the reviewer-gated run that authorized it; mutable progress can never widen it.
 POLICY_KEYS = {"expires_at", "max_repairs", "integration", "continuation", "risk"}
@@ -91,7 +99,7 @@ def validate_spec(spec: Any) -> tuple[CursorTask, ...]:
                 or spec["schema"] != SCHEMA
                 or not isinstance(spec["queue_id"], str) or not QUEUE_ID.fullmatch(spec["queue_id"])
                 or spec["repository"] not in ALLOWED_REPOSITORIES
-                or spec["repository"] in PRIVATE_REPOSITORIES
+                or private_refused(spec["repository"])
                 or not isinstance(spec["default_branch"], str)
                 or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", spec["default_branch"])
                 or spec["model"] != DEFAULT_MODEL

@@ -11,10 +11,11 @@ import os
 import re
 import sys
 from typing import Any
+from control_plane import control_repo
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-REPO = "DaniilSydorenko/.github"
+REPO = control_repo()
 REF = "ai-eng-cursor-lease-v1"
 API = "https://api.github.com/repos/" + REPO
 SHA = re.compile(r"[0-9a-f]{40}\Z")

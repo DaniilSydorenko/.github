@@ -9,10 +9,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from control_plane import control_repo
 from openhands_issue_contract import PATH as ISSUE_220_PATH
 
 OWNER = "DaniilSydorenko"
-CONTROL_REPO = "DaniilSydorenko/.github"
+CONTROL_REPO = control_repo()
 HAVERSINE = "DaniilSydorenko/haversine-geolocation"
 # Required check-run names on the exact PR head. "Test and build" runs
 # npm run quality, typecheck, test and build in the target repository's own CI
