@@ -1031,5 +1031,46 @@ class SequentialTests(unittest.TestCase):
                              "closed_issue_not_accepted")
 
 
+class IntegrationReportTests(unittest.TestCase):
+    """#231 report-only wiring: decides, never merges while AUTO_INTEGRATION_ACTIVE is False."""
+
+    HEAD = "a" * 40
+
+    def _doc(self, integration="low_risk_auto", control="ACTIVE", expires="2999-01-01T00:00:00Z"):
+        return {"control": {"state": control},
+                "spec": {"policy": {"integration": integration, "expires_at": expires,
+                                     "max_repairs": 0}}}
+
+    def _verdict(self, files):
+        return {"status": "INTEGRATION_ELIGIBLE", "exact_head": self.HEAD, "ci": "SUCCESS",
+                "files": files}
+
+    def _gh(self, protected=True):
+        rules = [{"type": "required_status_checks",
+                  "parameters": {"required_status_checks": [{"context": "ci"}]}}] if protected else []
+        return FakeGH({f"/repos/{TASK.repository}/rules/branches/{TASK.default_branch}": rules})
+
+    def test_eligible_but_never_may_merge_while_inert(self):
+        from cursor_delivery_cycle import integration_report
+        r = integration_report(self._doc(), TASK, self._gh(), self._verdict(list(TASK.allowed_paths)),
+                               self.HEAD)
+        self.assertEqual(r["decision"], "AUTO_MERGE_ELIGIBLE")
+        self.assertIs(r["may_merge"], False)
+
+    def test_owner_only_expired_missing_doc_and_unverified_protection_do_not_pass(self):
+        from cursor_delivery_cycle import integration_report
+        files = list(TASK.allowed_paths)
+        v = self._verdict(files)
+        self.assertEqual(integration_report(self._doc("owner_only"), TASK, self._gh(), v,
+                                            self.HEAD)["decision"], "OWNER_REQUIRED")
+        self.assertEqual(integration_report(self._doc(expires="2000-01-01T00:00:00Z"), TASK,
+                                            self._gh(), v, self.HEAD)["reasons"],
+                         ["queue_authorization_expired"])
+        self.assertEqual(integration_report(None, TASK, self._gh(), v, self.HEAD)["decision"],
+                         "OWNER_REQUIRED")
+        self.assertEqual(integration_report(self._doc(), TASK, self._gh(protected=False), v,
+                                            self.HEAD)["reasons"], ["branch_protection_unverified"])
+
+
 if __name__ == "__main__":
     unittest.main()
