@@ -171,14 +171,27 @@ class InterruptionTests(unittest.TestCase):
         self.store.state = {**self.store.state, "phase": "IDLE", "request_id": None,
                             "agent_id": None, "run_id": None, "pr_url": None,
                             "source_issue_url": None}
-        # A rerun without a RELEASED outcome must not advance or reset the queue.
-        self.assertIsNone(ops.sync_progress(self.store, self.doc, {"step": "dispatch",
-                          "outcome": "DISPATCH_ATTEMPTED"}, workflow_run_id="2"))
-        self.assertEqual(self.doc["progress"]["1"]["state"], "RUNNING")
-        self.assertEqual(self.doc["progress"]["1"]["evidence"]["request_id"], "seq-0000000000000001")
-        # IDLE lease + RUNNING head: no dispatch for the head, none for the next task.
+        # Before reconciliation: no dispatch for the head, none for the next task.
         self.assertEqual(ops.dispatch_gate(self.doc, self.tasks[1]), "queue_head_running")
         self.assertEqual(ops.dispatch_gate(self.doc, self.tasks[7]), "task_is_not_queue_head")
+        # The next run reconciles deterministically: the replay ledger proves the lease
+        # cycled this request, but no outcome evidence exists -> explicit BLOCKED, never DONE.
+        doc = ops.sync_progress(self.store, self.doc, {"step": "dispatch",
+                                "outcome": "DISPATCH_ATTEMPTED"}, workflow_run_id="2")
+        self.assertEqual(doc["progress"]["1"], {"state": "BLOCKED", "evidence": {
+            "reason": "released_without_recorded_outcome",
+            "request_id": "seq-0000000000000001", "workflow_run_id": "2"}})
+        self.assertEqual(ops.dispatch_gate(doc, self.tasks[7]), "task_is_not_queue_head")
+        self.assertEqual(ops.dispatch_gate(doc, self.tasks[1]), "queue_head_blocked")
+        self.assertIsNone(ops.sync_progress(self.store, doc, {"step": "dispatch"}, workflow_run_id="3"))
+
+    def test_running_idle_without_replay_proof_stays_fail_closed(self):
+        self.run_dispatch_phase()
+        doc = ops.sync_progress(self.store, self.doc, {"step": "dispatch"}, workflow_run_id="1")
+        self.store.state = {**self.store.state, "phase": "IDLE", "request_id": None,
+                            "source_issue_url": None, "consumed_request_hashes": []}
+        self.assertIsNone(ops.sync_progress(self.store, doc, {"step": "dispatch"}, workflow_run_id="2"))
+        self.assertEqual(ops.dispatch_gate(doc, self.tasks[1]), "queue_head_running")
 
     def test_crash_after_dispatch_before_running_persisted_is_recovered(self):
         import cursor_delivery_cycle as cycle

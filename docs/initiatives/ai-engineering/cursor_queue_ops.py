@@ -11,6 +11,7 @@ import re
 from typing import Any, Mapping
 
 import cursor_queue as q
+from github_ref_lease import fingerprint
 from cursor_tasks import DEFAULT_MODEL, CursorTask
 
 PR_NUMBER = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/([1-9][0-9]*)\Z")
@@ -155,4 +156,16 @@ def sync_progress(store: Any, doc: Mapping[str, Any], result: Mapping[str, Any],
         return q.set_progress(store, head.issue, "BLOCKED",
                               {"reason": "owner_rejected", "workflow_run_id": workflow_run_id},
                               expected_spec_digest=digest)
+    if state == "RUNNING" and lease.get("phase") == "IDLE":
+        # Interruption between lease release and DONE/BLOCKED persistence: the outcome
+        # evidence (PR, head) was never recorded, so DONE cannot be claimed. Prove the
+        # lease really cycled this request (replay ledger), then stop the queue
+        # explicitly and recoverably; the owner resubmits after reading the lease history.
+        rid = doc["progress"][str(head.issue)]["evidence"].get("request_id")
+        if (isinstance(rid, str) and rid
+                and fingerprint(rid) in (lease.get("consumed_request_hashes") or [])):
+            return q.set_progress(store, head.issue, "BLOCKED",
+                                  {"reason": "released_without_recorded_outcome",
+                                   "request_id": rid, "workflow_run_id": workflow_run_id},
+                                  expected_spec_digest=digest)
     return None
