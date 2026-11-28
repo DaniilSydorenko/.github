@@ -52,7 +52,7 @@ def build_spec(gh: Any, request: Any, *, now: datetime | None = None) -> dict[st
     repository = request.get("repository")
     if repository not in q.ALLOWED_REPOSITORIES:
         raise q.QueueError("repository not allowlisted")
-    if repository in q.PRIVATE_REPOSITORIES:
+    if q.private_refused(repository):
         # Checked before any read, so nothing about the target reaches public logs.
         raise q.QueueError("private repository needs a private control plane")
     issues = request.get("issues")

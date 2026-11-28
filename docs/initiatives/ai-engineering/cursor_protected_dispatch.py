@@ -20,6 +20,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
+from control_plane import control_repo
 from cursor_pr_payload import PayloadError, single_issue_payload
 from cursor_readonly import (
     CursorReadError, api_key_info_ok, from_environment, global_run_preflight, model_ids,
@@ -37,9 +38,9 @@ from cursor_tasks import CursorTask, TASKS, registry, task_for, task_for_issue_n
 from sequential_handoff import request_id_for_issue
 
 ISSUE = 220  # first pilot; every other task comes from cursor_tasks.TASKS
-LEASE_REPO = "DaniilSydorenko/.github"
+LEASE_REPO = control_repo()
 LEASE_REF = "ai-eng-cursor-lease-v1"
-CONTROL_REPO = "DaniilSydorenko/.github"
+CONTROL_REPO = control_repo()
 CONTROL_ACTOR = "DaniilSydorenko"
 APPROVED_OPERATION = "cursor-managed-delivery"
 TASK_220 = task_for(REPO, ISSUE)
