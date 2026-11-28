@@ -98,3 +98,15 @@ def gh_command(dispatch: Mapping[str, Any]) -> list[str]:
     for key, value in dispatch["inputs"].items():
         argv += ["-f", f"{key}={value}"]
     return argv
+
+
+def export() -> dict[str, Any]:
+    """Language-neutral form for other clients (the private Control Center copies this)."""
+    pats = {"queue_id": QUEUE_ID, "revision": REVISION, "issues": ISSUES}
+    out = {"operations": OPERATIONS, "public_targets": list(PUBLIC_TARGETS),
+           "patterns": {k: "^" + v.pattern.replace("\\Z", "$") for k, v in pats.items()}}
+    return json.loads(json.dumps(out))  # tuples -> lists; JS has no \Z
+
+
+if __name__ == "__main__":
+    print(json.dumps(export(), indent=1, sort_keys=True))

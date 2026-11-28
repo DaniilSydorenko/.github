@@ -60,6 +60,12 @@ class ContractTests(unittest.TestCase):
             self.assertEqual((d["inputs"]["action"], d["inputs"]["queue_control"]), ("control-queue", op))
         self.assertIn("no provider cancellation", cc.OPERATIONS["stop"]["effect"])
 
+    def test_export_is_stable_and_complete(self):
+        out = cc.export()
+        self.assertEqual(sorted(out["operations"]), ["inspect", "pause", "prepare", "reorder",
+                                                     "resume", "stop", "submit"])
+        self.assertEqual(json.loads(json.dumps(out)), out)
+
     def test_cli_plans_without_running_and_refuses_bad_input(self):
         import io, contextlib
         buf = io.StringIO()
