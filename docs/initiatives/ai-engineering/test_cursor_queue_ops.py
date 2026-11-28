@@ -265,6 +265,24 @@ class CycleQueueWiringTests(unittest.TestCase):
         self.assertIsNone(cursor_tasks.task_for("DaniilSydorenko/haversine-geolocation", 235))
         self.assertEqual(cycle._queue_summary(doc)["next"], 7)
 
+    def test_head_advance_replaces_stale_queue_set_owner_go_issue(self):
+        import os
+        import cursor_delivery_cycle as cycle
+        store = TreeRef()
+        q.submit(store, spec(issues=(7, 1)), expected_queue_revision=None, **AUTH)
+        with patch.dict("os.environ", {}, clear=True):
+            cycle._HEAD_SET_BY_QUEUE.clear()
+            cycle._load_queue(store)
+            self.assertEqual(os.environ["AI_ENG_OWNER_GO_ISSUE"], "7")
+            with patch.object(q, "next_task", lambda d: cursor_tasks.registry()[1]):
+                cycle._load_queue(store)
+            self.assertEqual(os.environ["AI_ENG_OWNER_GO_ISSUE"], "1")
+        # an externally supplied value is never overwritten
+        with patch.dict("os.environ", {"AI_ENG_OWNER_GO_ISSUE": "99"}, clear=True):
+            cycle._HEAD_SET_BY_QUEUE.clear()
+            cycle._load_queue(store)
+            self.assertEqual(os.environ["AI_ENG_OWNER_GO_ISSUE"], "99")
+
     def test_malformed_queue_stops_the_cycle(self):
         import cursor_delivery_cycle as cycle
         store = TreeRef()
