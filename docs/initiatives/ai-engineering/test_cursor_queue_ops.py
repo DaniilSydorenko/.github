@@ -87,6 +87,25 @@ class BuildSpecTests(unittest.TestCase):
                 ops.build_spec(FakeGH(lk_routes()), bad)
 
 
+    def test_documented_submit_queue_request_example(self):
+        """Canonical `queue_request` input for the protected submit-queue workflow.
+
+        allowed_paths is a mapping keyed by issue number (a flat list is refused).
+        The repository comes from the separate `queue_repository` input.
+        """
+        example = {"queue_id": "hv-batch-1", "issues": [232],
+                   "allowed_paths": {"232": ["src/v2/nearest.ts", "spec/v2-nearest.spec.ts"]},
+                   "accept_subagent_risk": False, "max_launches": 1, "ttl_hours": 24,
+                   "max_repairs": 0, "integration": "owner_only", "continuation": "single"}
+        routes = lk_routes(**{f"/repos/{LK}/issues/232": {"state": "open"}})
+        spec = ops.build_spec(FakeGH(routes), {**example, "repository": LK})
+        self.assertEqual(spec["tasks"][0]["allowed_paths"], example["allowed_paths"]["232"])
+        flat = {**example, "allowed_paths": ["src/v2/nearest.ts", "spec/v2-nearest.spec.ts"],
+                "repository": LK}
+        with self.assertRaisesRegex(q.QueueError, "exactly the queued issues"):
+            ops.build_spec(FakeGH(routes), flat)
+
+
 class DispatchGateTests(unittest.TestCase):
     def setUp(self):
         self.store = TreeRef()
