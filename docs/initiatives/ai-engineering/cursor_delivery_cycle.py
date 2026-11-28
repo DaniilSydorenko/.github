@@ -139,6 +139,23 @@ def integration_report(doc: Mapping[str, Any] | None, task: CursorTask, gh: Any,
         bound_head_sha=bound_head_sha, branch_protection_verified=protected)
 
 
+def repair_report(doc: Mapping[str, Any] | None, task: CursorTask, state: Mapping[str, Any],
+                  verdict: Mapping[str, Any]) -> dict[str, Any]:
+    """Report-only bounded repair accounting (#231): a decision, never a launch.
+
+    ``repairs_used`` comes only from recorded queue progress evidence (absent = 0, since
+    only a recorded repair launch can raise it); no queue policy => STOP.
+    """
+    if doc is None:
+        return {"decision": "STOP", "reason": "no_queue_policy"}
+    evidence = (doc.get("progress") or {}).get(str(task.issue), {}).get("evidence") or {}
+    return integration_policy.repair_decision(
+        policy=doc["spec"]["policy"], control_state=doc["control"]["state"],
+        expired=cursor_queue_ops.authorization_gate(doc) == "queue_authorization_expired",
+        failure=str(verdict.get("reason")), repairs_used=evidence.get("repairs_used", 0),
+        provider_state_clear=state.get("phase") == "VERIFYING")
+
+
 def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: CursorTask,
                    gh: Any, cursor_api: Any, queue_doc: Mapping[str, Any] | None = None
                    ) -> dict[str, Any]:
@@ -189,6 +206,7 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
                     owner_action="review and merge the exact head; then run advance")
     if verdict["status"] == "REJECTED":
         return out("verify", "OWNER_ACTION", pr=found["pr_url"], acceptance=verdict,
+                    repair_report=repair_report(queue_doc, task, state, verdict),
                     owner_action="close the PR, then run reject")
     return out("verify", "HOLD", pr=found["pr_url"], acceptance=verdict)
 
