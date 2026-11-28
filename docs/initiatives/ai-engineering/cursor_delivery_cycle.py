@@ -35,6 +35,7 @@ from cursor_protected_dispatch import (
 from cursor_readonly import CursorReadError, global_run_preflight, token_usage_readonly
 import cursor_queue
 import cursor_queue_ops
+import cursor_task_prep
 from cursor_tasks import TASKS, CursorTask, activate, registry, task_for, task_for_issue_number
 from github_ref_lease import Controller, GitHubRefStore, LeaseError, fingerprint
 
@@ -321,6 +322,31 @@ def _load_queue(store: Any) -> dict[str, Any] | None:
     return doc
 
 
+def _prepare_main(args: Any, gh: Any = None) -> dict[str, Any]:
+    """Read-only task preparation (#229): proposal only, no lease, no POST, no writer."""
+    from trusted_github_evidence import LiveGitHub
+
+    if os.environ.get("AI_ENG_LEASE_WRITER_TOKEN"):
+        return _out("prepare", "STOP", reason="writer_credential_in_readonly_job")
+    if not owner_workflow_env_ok(operation=READONLY_OPERATION):
+        return _out("prepare", "STOP", reason="readonly_workflow_context_missing_or_untrusted")
+    if gh is None:
+        token = os.environ.get("GH_TOKEN")
+        if not token:
+            return _out("prepare", "STOP", reason="github_token_missing")
+        gh = LiveGitHub(token)
+    try:
+        issues = [int(x) for x in args.issues.split(",")]
+        result = cursor_task_prep.prepare(gh, args.repository, issues, queue_id=args.queue_id)
+        if result["outcome"] == "PREPARED":
+            # Acceptance: the proposal must validate through the real submit path unedited.
+            spec = cursor_queue_ops.build_spec(gh, result["queue_request"])
+            result["validated_spec_tasks"] = [t["issue"] for t in spec["tasks"]]
+    except (ValueError, TypeError, cursor_queue.QueueError) as exc:
+        return _out("prepare", "STOP", reason="prepare_refused", detail=str(exc))
+    return _out("prepare", result["outcome"], **{k: v for k, v in result.items() if k != "outcome"})
+
+
 def _readonly_main() -> dict[str, Any]:
     """No lease-writer token is read; a present one is refused (wrong job)."""
     from cursor_readonly import CursorReadError, from_environment
@@ -564,6 +590,10 @@ def main(argv: list[str] | None = None) -> int:
     rej.add_argument("--expected-lease-sha", required=True)
     rej.add_argument("--pr-url", required=True)
     sub.add_parser("preflight")
+    prep = sub.add_parser("prepare")
+    prep.add_argument("--repository", required=True)
+    prep.add_argument("--issues", required=True)
+    prep.add_argument("--queue-id", required=True)
     subq = sub.add_parser("submit-queue")
     subq.add_argument("--request-json", required=True)
     subq.add_argument("--repository", default="")
@@ -576,6 +606,10 @@ def main(argv: list[str] | None = None) -> int:
         result = _readonly_main()
         print(json.dumps(result, sort_keys=True, default=str))
         return 0 if result.get("outcome") == "READ_ONLY" else 3
+    if args.action == "prepare":
+        result = _prepare_main(args)
+        print(json.dumps(result, sort_keys=True, default=str))
+        return 0 if result.get("outcome") in ("PREPARED", "NEEDS_OWNER") else 3
     live = _live()
     if live is None:
         print(json.dumps(_out("setup", "STOP", reason="github_tokens_missing"), sort_keys=True))

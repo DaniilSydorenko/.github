@@ -16,7 +16,7 @@ import posixpath
 import re
 from typing import Any
 
-from cursor_queue import ALLOWED_REPOSITORIES, QueueError
+from cursor_queue import ALLOWED_REPOSITORIES, PRIVATE_REPOSITORIES, QueueError
 
 PATH_TOKEN = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.][A-Za-z0-9_./-]{0,180}\.[A-Za-z0-9]{1,6})(?![A-Za-z0-9_/-])")
 CHECKBOX = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.{3,200})$", re.MULTILINE)
@@ -99,6 +99,9 @@ def _competing(open_prs: list[Any], issue: int) -> list[int]:
 def prepare(gh: Any, repository: str, issues: list[int], *, queue_id: str) -> dict[str, Any]:
     if repository not in ALLOWED_REPOSITORIES:
         raise QueueError("repository not allowlisted")
+    if repository in PRIVATE_REPOSITORIES:
+        # Refused before any read, so nothing about the target reaches public logs.
+        raise QueueError("private repository needs a private control plane")
     if (not isinstance(issues, list) or not issues or len(set(issues)) != len(issues)
             or any(type(n) is not int or n <= 0 for n in issues)):
         raise QueueError("issues must be distinct positive integers")
