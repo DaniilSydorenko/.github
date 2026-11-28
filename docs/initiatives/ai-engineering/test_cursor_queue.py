@@ -61,6 +61,8 @@ class TreeRef:
 def spec(repo=HV, issues=(1, 7, 5), **kw):
     s = {"schema": 1, "queue_id": "lk-first-batch", "repository": repo, "default_branch": "main",
          "model": DEFAULT_MODEL, "accept_subagent_risk": False, "max_launches": len(issues),
+         "policy": {"expires_at": "2099-01-01T00:00:00Z", "max_repairs": 0,
+                    "integration": "owner_only", "continuation": "single", "risk": "low_only"},
          "tasks": [{"issue": n, "order": i + 1, "allowed_paths": [f"src/f{n}.ts", f"test/f{n}.spec.ts"],
                     "required_checks": ["ci"]} for i, n in enumerate(issues)]}
     s.update(kw)

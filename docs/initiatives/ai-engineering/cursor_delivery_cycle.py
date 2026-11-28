@@ -304,6 +304,7 @@ def _queue_summary(doc: Mapping[str, Any] | None) -> dict[str, Any] | None:
             "authorization": doc["authorization"],
             "accept_subagent_risk": doc["spec"]["accept_subagent_risk"],
             "max_launches": doc["spec"]["max_launches"],
+            "control": doc["control"]["state"], "policy": doc["spec"]["policy"],
             "tasks": [{"issue": t["issue"], "order": t["order"],
                        "state": doc["progress"][str(t["issue"])]["state"],
                        "allowed_paths": t["allowed_paths"],
@@ -397,16 +398,18 @@ def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
         if task is None:
             return {"decision": "STOP", "reason": "protected_workflow_context_missing_or_untrusted"}
         boot, prev, binding = bootstrap, previous_pr, None
-        if queue_doc is None and not readonly:
+        if (queue_doc() if callable(queue_doc) else queue_doc) is None and not readonly:
             # New paid work comes only from an owner-authorized queue (#226).
             return {"decision": "STOP", "reason": "no_queue_submitted"}
-        if queue_doc is not None:
-            gate = cursor_queue_ops.dispatch_gate(queue_doc, task)
+        doc_now = queue_doc() if callable(queue_doc) else queue_doc
+        if doc_now is not None:
+            queue_doc_ = doc_now
+            gate = cursor_queue_ops.dispatch_gate(queue_doc_, task)
             if gate is not None and not readonly:
                 return {"decision": "STOP", "reason": gate}
-            prev = cursor_queue_ops.previous_pr(queue_doc)
+            prev = cursor_queue_ops.previous_pr(queue_doc_)
             boot = prev is None
-            binding = cursor_queue_ops.binding(queue_doc, task)
+            binding = cursor_queue_ops.binding(queue_doc_, task)
         collected = collect_task_evidence(task.repository, task.issue, transport=gh)
 
         def preflight() -> dict[str, Any]:
@@ -505,9 +508,11 @@ def readonly_preflight(*, lease_state_reader: Callable[[], Mapping[str, Any]],
                 attestations="evaluated_only_in_privileged_run")
 
 
-def _progressing(result: Mapping[str, Any]) -> bool:
+def _progressing(result: Mapping[str, Any], *, continuation: bool = False) -> bool:
     """True only when the next lifecycle step needs no owner decision."""
     step, outcome = result.get("step"), result.get("outcome")
+    if continuation and step == "verify" and outcome == "RELEASED":
+        return True  # sequential continuation inside the authorized queue
     if step == "dispatch":
         return (result.get("result") or {}).get("decision") == "STARTED"
     if step == "reconcile":
@@ -521,8 +526,14 @@ def _progressing(result: Mapping[str, Any]) -> bool:
 def advance_until_owner_action(
         *, max_steps: int,
         advance_once: Callable[[Callable[[Mapping[str, Any]], dict[str, Any]]], dict[str, Any]],
-        dispatch: Callable[[Mapping[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+        dispatch: Callable[[Mapping[str, Any]], dict[str, Any]],
+        continuation: bool = False,
+        after_step: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Chain lifecycle steps inside ONE owner-approved privileged run.
+
+    ``continuation`` (queue policy ``sequential``) allows another dispatch after a
+    verified release; the dispatch gate re-reads progress via ``after_step`` first,
+    so nothing is skipped, repeated or launched past the authorization.
 
     Bounded standing authorization: the deployment approval covers dispatch ->
     observe -> verify for the registered task, and stops at the first step that
@@ -534,7 +545,7 @@ def advance_until_owner_action(
     dispatched: list[bool] = []
 
     def dispatch_once(state: Mapping[str, Any]) -> dict[str, Any]:
-        if dispatched:
+        if dispatched and not continuation:
             return {"decision": "STOP", "reason": "one_dispatch_per_run",
                     "cursor_post_attempted": False}
         dispatched.append(True)
@@ -544,10 +555,12 @@ def advance_until_owner_action(
     result: dict[str, Any] = {}
     for _ in range(max_steps):
         result = advance_once(dispatch_once)
+        if after_step is not None:
+            after_step(result)
         trail.append({"step": result.get("step"), "outcome": result.get("outcome"),
                       "reason": result.get("reason")
                       or (result.get("result") or {}).get("reason")})
-        if not _progressing(result):
+        if not _progressing(result, continuation=continuation):
             break
     return {**result, "lifecycle_steps": trail}
 
@@ -568,6 +581,9 @@ def _submit_main(store: Any, gh: Any, args: Any) -> dict[str, Any]:
             spec = cursor_queue_ops.build_spec(gh, {**request, "repository": args.repository})
             doc = cursor_queue.submit(store, spec, workflow_run_id=run_id, actor=actor,
                                       expected_queue_revision=expected)
+        elif args.action == "control-queue":
+            doc = cursor_queue.set_control(store, args.control, workflow_run_id=run_id, actor=actor,
+                                           expected_queue_revision=int(args.expected_queue_revision))
         else:
             order = [int(x) for x in args.issue_order.split(",")]
             doc = cursor_queue.reorder(store, order, workflow_run_id=run_id, actor=actor,
@@ -598,6 +614,9 @@ def main(argv: list[str] | None = None) -> int:
     subq.add_argument("--request-json", required=True)
     subq.add_argument("--repository", default="")
     subq.add_argument("--expected-queue-revision")
+    ctl = sub.add_parser("control-queue")
+    ctl.add_argument("--control", required=True, choices=sorted(cursor_queue.CONTROL_ACTIONS))
+    ctl.add_argument("--expected-queue-revision", required=True)
     reo = sub.add_parser("reorder-queue")
     reo.add_argument("--issue-order", required=True)
     reo.add_argument("--expected-queue-revision", required=True)
@@ -615,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(_out("setup", "STOP", reason="github_tokens_missing"), sort_keys=True))
         return 3
     store, gh, cursor_api = live
-    if args.action in ("submit-queue", "reorder-queue"):
+    if args.action in ("submit-queue", "reorder-queue", "control-queue"):
         result = _submit_main(store, gh, args)
         print(json.dumps(result, sort_keys=True, default=str))
         return 0 if result.get("outcome") == "QUEUE_WRITTEN" else 3
@@ -625,27 +644,52 @@ def main(argv: list[str] | None = None) -> int:
         result = _out(args.action, "STOP", reason="queue_unreadable_or_invalid", detail=str(exc))
         print(json.dumps(result, sort_keys=True, default=str))
         return 3
+    box = {"doc": doc}  # live view: refreshed after every step, never trusted stale
+    run_id_env = os.environ.get("GITHUB_RUN_ID", "")
+
+    def record(step_result: dict[str, Any]) -> None:
+        if box["doc"] is None:
+            return
+        try:
+            cursor_queue_ops.sync_progress(store, box["doc"], step_result, workflow_run_id=run_id_env)
+            box["doc"] = _load_queue(store)
+        except LeaseError as exc:
+            step_result["queue_progress_error"] = str(exc)
+            raise
+
     if args.action == "advance":
         if protected_context_from_env() is None:
             result = _out("advance", "STOP", reason="protected_workflow_context_missing_or_untrusted")
         else:
             ctx = protected_context_from_env()
-            result = advance_until_owner_action(
-                max_steps=args.max_steps,
-                advance_once=lambda once: advance(
-                    store=store, gh=gh, cursor_api=cursor_api, ctx=ctx,
-                    attestations=attestations_from_env(), dispatch=once,
-                    max_polls=args.max_polls),
-                dispatch=_live_dispatch(gh, cursor_api, bootstrap=args.bootstrap,
-                                        previous_pr=args.previous_pr, queue_doc=doc))
+            sequential = (doc is not None
+                          and doc["spec"]["policy"]["continuation"] == "sequential")
+            try:
+                result = advance_until_owner_action(
+                    max_steps=args.max_steps,
+                    advance_once=lambda once: advance(
+                        store=store, gh=gh, cursor_api=cursor_api, ctx=ctx,
+                        attestations=attestations_from_env(), dispatch=once,
+                        max_polls=args.max_polls),
+                    dispatch=_live_dispatch(gh, cursor_api, bootstrap=args.bootstrap,
+                                            previous_pr=args.previous_pr,
+                                            queue_doc=lambda: box["doc"]),
+                    continuation=sequential, after_step=record)
+            except LeaseError as exc:
+                # Progress could not be persisted: stop with the recoverable evidence
+                # already in the lease and queue; never dispatch on a stale view.
+                result = _out("advance", "STOP", reason="queue_progress_persist_failed",
+                              detail=str(exc))
     else:
         result = reject(store=store, gh=gh, cursor_api=cursor_api, request_id=args.request_id,
                         expected_lease_sha=args.expected_lease_sha, pr_url=args.pr_url,
                         owner_authorized=owner_workflow_env_ok(operation=REJECT_OPERATION))
-    if doc is not None:
+    # advance records progress after every step (an aggregated result would let an
+    # earlier RELEASED be applied to a task dispatched later in the same run).
+    if box["doc"] is not None and args.action != "advance":
         try:
-            cursor_queue_ops.sync_progress(store, doc, result,
-                                           workflow_run_id=os.environ.get("GITHUB_RUN_ID", ""))
+            cursor_queue_ops.sync_progress(store, box["doc"], result,
+                                           workflow_run_id=run_id_env)
         except LeaseError as exc:
             result = {**result, "queue_progress_error": str(exc)}
     print(json.dumps(result, sort_keys=True, default=str))
