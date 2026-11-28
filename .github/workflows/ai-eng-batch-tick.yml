@@ -31,8 +31,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
-      act: ${{ steps.gate.outputs.act }}
+      act: ${{ steps.decide.outputs.act }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -47,9 +48,31 @@ jobs:
         run: |
           set -euo pipefail
           python3 cursor_delivery_cycle.py tick-gate | tee gate.json
+      # GitHub keeps only the newest pending run per concurrency group, so a tick entering the
+      # group would displace a waiting control-queue stop/pause. Yield to any waiting delivery run.
+      - name: Yield to a pending owner control or delivery run
+        id: yield
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          n=0
+          for st in queued waiting pending; do
+            c=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ai-eng-cursor-delivery.yml/runs?status=${st}&per_page=1" --jq '.total_count')
+            n=$((n + c))
+          done
+          echo "pending_delivery_runs=${n}"
+          echo "clear=$([ "$n" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Decide
+        id: decide
+        env:
+          CLEAR: ${{ steps.yield.outputs.clear }}
+        run: |
+          set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          print("act=" + ("true" if json.load(open("gate.json")).get("act") is True else "false"))
+          import json, os
+          ok = json.load(open("docs/initiatives/ai-engineering/gate.json")).get("act") is True
+          print("act=" + ("true" if ok and os.environ["CLEAR"] == "true" else "false"))
           PY
 
   tick:

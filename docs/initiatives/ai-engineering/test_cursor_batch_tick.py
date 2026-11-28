@@ -160,6 +160,15 @@ class TickWorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", gate)
         self.assertIn("github.run_attempt == 1", gate)
 
+    def test_tick_yields_to_a_pending_delivery_or_control_run(self):
+        _, gate, _ = self._jobs()
+        self.assertIn("ai-eng-cursor-delivery.yml/runs?status=${st}", gate)
+        for st in ("queued", "waiting", "pending"):
+            self.assertIn(st, gate)
+        self.assertIn("act: ${{ steps.decide.outputs.act }}", gate)
+        self.assertIn('os.environ["CLEAR"] == "true"', gate)
+        self.assertNotIn("AI_ENG_LEASE_WRITER_TOKEN", gate)
+
     def test_privileged_job_needs_the_gate_shares_the_executor_group_and_is_bounded(self):
         head, _, tick = self._jobs()
         self.assertIn("needs: gate", tick)
