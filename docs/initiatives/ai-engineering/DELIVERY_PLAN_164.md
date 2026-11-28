@@ -10,7 +10,7 @@ The canonical status, kept in sync with GitHub. The [owner-approved roadmap](htt
 | Phase | Issue | Status (2026-11-28) | Next action |
 |---|---|---|---|
 | 0: Engineering infrastructure (pilot) | #205, #206, #207 | **accepted**: 2 managed tasks integrated, lease `IDLE` r41, 8 replay hashes | none (reopen only on a real regression) |
-| 1: Dynamic queue | #226 | part 1 merged (#227); part 2 **merged** (#228 `e87acc4`, hardened per coordinator review); public targets only | owner confirms the queue spec (issue #226 comment) and approves the protected run → `submit-queue`, read-back, zero POST → close #226 |
+| 1: Dynamic queue | #226 | **ACCEPTED 2026-11-28**: queue `hv-batch-1` rev 1 written by approved run 46181346461 (first attempt 46181028737 refused a flat `allowed_paths`; request-format test #250); read-back run 46181727409: digest = authorization digest, lease IDLE, `cursor_post_attempted` false; not authorized for execution; protected STOP requested (run 46182032360) | none |
 | 2: Automatic task preparation | #229 | **accepted**: library #236, wiring #244; live read-only runs 46179683264 (NEEDS_OWNER) and 46179722639 (PREPARED, validated via `build_spec`) | none (issue closed) |
 | 3: Batch authorization and autonomous execution | #230 | part 1 merged (#245 RUNNING+IDLE reconciliation); part 2 contract (#246: digest-bound policy, pause/resume/stop, expiry, sequential continuation) **open, CI green, owner review required** | owner review #246; then the one live submit/readback |
 | 4: Auto-merge policy and bounded repair | #231 | part 1 (#247) inert decision library `AUTO_INTEGRATION_ACTIVE=False`, **open**; owner-only merge unchanged | review #247; wiring and activation need a separate approved change |
