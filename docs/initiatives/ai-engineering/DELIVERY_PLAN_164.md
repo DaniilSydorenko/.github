@@ -10,15 +10,25 @@ The canonical status, kept in sync with GitHub. The [owner-approved roadmap](htt
 | Phase | Issue | Status (2026-11-28) | Next action |
 |---|---|---|---|
 | 0: Engineering infrastructure (pilot) | #205, #206, #207 | **accepted**: 2 managed tasks integrated, lease `IDLE` r41, 8 replay hashes | none (reopen only on a real regression) |
-| 1: Dynamic queue | #226 | part 1 **merged** (#227 `8a9a6ff`); part 2 **offline-tested**; #228 (draft) rebased onto `132908c` after #239/#240, hardened per coordinator review (interruption recovery tests, public-only workflow inputs), exact head `9899035`, both workflows green, **owner merge pending**; public targets only | owner merges #228 → one live `submit-queue` and read-back (no POST) |
-| 2: Automatic task preparation | #229 | library **merged** (#236 `2c5225a`, read-only, not wired); wiring depends on #228 | wire `prepare` into the probe after #228 |
-| 3: Batch authorization and autonomous execution | #230 | not started; the approval-model change needs an owner decision | after #226 and #229 |
-| 4: Auto-merge policy and bounded repair | #231 | not started; the policy needs explicit owner approval | after #230 |
+| 1: Dynamic queue | #226 | part 1 merged (#227); part 2 **merged** (#228 `e87acc4`, hardened per coordinator review); public targets only | owner confirms the queue spec (issue #226 comment) and approves the protected run → `submit-queue`, read-back, zero POST → close #226 |
+| 2: Automatic task preparation | #229 | **accepted**: library #236, wiring #244; live read-only runs 46179683264 (NEEDS_OWNER) and 46179722639 (PREPARED, validated via `build_spec`) | none (issue closed) |
+| 3: Batch authorization and autonomous execution | #230 | part 1 merged (#245 RUNNING+IDLE reconciliation); part 2 contract (#246: digest-bound policy, pause/resume/stop, expiry, sequential continuation) **open, CI green, owner review required** | owner review #246; then the one live submit/readback |
+| 4: Auto-merge policy and bounded repair | #231 | part 1 (#247) inert decision library `AUTO_INTEGRATION_ACTIVE=False`, **open**; owner-only merge unchanged | review #247; wiring and activation need a separate approved change |
 | 5: Multi-repo, private control plane, latency, #120 | #232, #120 | partial: inventory tuning merged (#237, #238), three-worker live measurement unconfirmed. **Blocked** for private repos: `listing-kit` and `engineering-handbook` are private, and HQ is public. A private control plane is an owner decision; [minimal migration plan](PRIVATE_CONTROL_PLANE_PLAN_232.md) merged, nothing provisioned | owner decision on the private control repository |
 | 6: Control contract and private Control Center | #233 | not started; hosting and authorization design to be confirmed by the owner before provisioning | after #230 |
 | 7: Final acceptance (5 LADVERO issues) | #234 | not started | after phases 1–6 |
 
 **Confidentiality rule:** this repository, its refs and its Actions logs are public. Queue, lease and log data for private repositories must never be stored here (enforced in `cursor_queue` since #228).
+
+## Owner decisions (2026-11-28)
+
+Approved **architecture and implementation scope**, not live privileged activation:
+
+1. **#229:** #244 integrated; live read-only preparation accepted (runs 46179683264, 46179722639).
+2. **#226:** use `prepare` on real public Haversine issues (obsolete pilot issues excluded); owner confirms the queue spec; `submit-queue` and read-back after protected environment approval, zero Cursor POST.
+3. **#230:** one finite authorization per exact queue spec; automatic sequential continuation inside it; bound repository, order, scope, model, risk policy, launch and repair limits, integration policy, expiry and revocation; pause/resume/stop; one global executor; no duplicate POST, silent skip or authorization expansion via mutable progress.
+4. **#231:** implement and test a low-risk auto-integration policy and at most one budgeted repair; owner-only merge stays in force until the replacement is reviewed and explicitly activated.
+5. **#232:** private `DaniilSydorenko/engineering-autopilot`, existing Python engine, protected Git ref, one global lease and replay ledger, least-privilege App, no extra database, future Nuxt 4 / Vue 3 / TypeScript / Cloudflare Workers + Access UI. Creating the repository is approved; secrets, App permissions, state migration and route switching need concrete approval ([plan](PRIVATE_CONTROL_PLANE_PLAN_232.md)).
 
 ## Current status (2026-11-28)
 

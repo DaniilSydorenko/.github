@@ -1,6 +1,6 @@
 # Private control plane — minimal migration plan (#232)
 
-Status: **plan only. Nothing is provisioned or migrated until the owner explicitly authorizes each step.**
+Status: **architecture approved by the owner (2026-11-28); private repository creation approved. Credentials, secret transfer, App permission changes, live-state migration and dispatch-route switching each still need explicit owner approval of the concrete operation.**
 Proposed repository: `DaniilSydorenko/engineering-autopilot` (private). This public repository must not store or log metadata of private target repositories (issue numbers, paths, branches, PRs, SHAs, task text).
 
 ## Principle
@@ -32,3 +32,36 @@ Move the *execution state and logs* for private targets, not the engine design. 
 1. Approve repository name and visibility (step 0).
 2. App/credential provisioning for the private repo (step 1).
 3. Cutover window for the old-route disable (step 3).
+
+## Exact credential requirements (private repository `DaniilSydorenko/engineering-autopilot`)
+
+Principle: least privilege, one credential per purpose, none shared with this public repository after cutover. **Nothing below is created or transferred until approved as a concrete operation.**
+
+| Credential | Where it lives | Scope / permission | Why |
+|---|---|---|---|
+| Lease-writer GitHub App (new installation or new App) | private repo, environment `ai-eng-lease-owner` (required reviewer = owner, deployment branch `main` only): `AI_ENG_WRITER_APP_ID`, `AI_ENG_WRITER_APP_PRIVATE_KEY` | repository-scoped to `engineering-autopilot` only; **Contents: write** (lease ref advance, non-forced); Metadata: read | Only the controller writes the protected lease ref; same CAS rules |
+| Target-repository read token (App installation) | private repo, read-only job environment | per target repository: **Contents: read, Pull requests: read, Issues: read, Checks: read, Administration: read** (branch rules); no write | Preparation, acceptance and queue validation are GET only |
+| Cursor API key | private repo, environment `ai-eng-lease-owner` for launch; separate read-only environment `cursor-readonly-preflight` for GET probes | account-scoped key (cannot be narrower); spend limit set by the owner | Launch and read-only inventory |
+| Ruleset audit token | private repo, read-only environment | Administration: read on `engineering-autopilot` | Verify the lease-ref ruleset |
+| Owner attestations | private repo environment variables (same names as today) | n/a | Unchanged gates |
+
+Not required and must not be created: a database, any write token on target repositories (merges stay owner-only until #231 activation; the App never gets merge rights in this plan), a shared secret with the public repository.
+
+## Code changes the migration needs (reviewed PR, before step 1)
+
+The engine hard-codes the control repository in `cursor_protected_dispatch.py`, `cursor_tasks.py`, `openhands_164_live_wiring.py` and `openhands_lease_admission_adapter.py`. Parametrize `CONTROL_REPO`/`LEASE_REPO` through one reviewed constant, remove `ALLOWED_REPOSITORIES` private-target refusal only inside the private deployment (a build/config flag, default fail-closed), keep every existing test, and add tests that the public deployment still refuses private targets. Public inputs, refs and logs must never carry private task metadata; the private workflows use their own inputs.
+
+## Exact migration sequence with evidence per step
+
+1. Owner approves repository and environment settings (done: repository creation approved).
+2. Create the private repository (owner) and branch protection; read back settings.
+3. Parametrize the engine (PR here, public-safe, no private data); CI green.
+4. Create the App/installation and environments with the table above (owner action); read back permissions.
+5. Copy the engine to the private repository unchanged; run its offline tests there.
+6. Read-only parity: private job reads the existing public lease document, compares digest and replay hashes; zero write.
+7. **Disable** the public delivery dispatch (remove the Cursor key and writer App key from the public environment; readback) — before anything below.
+8. Atomic handover: public lease receives a terminal `MOVED` marker; private lease starts at the next revision with the identical replay-hash list; verify count and digest.
+9. Enable the private delivery workflow; protected `submit-queue`/readback with zero POST.
+10. First private queue only after the owner approves its exact specification.
+
+Rollback until step 8: delete the private repository, no public change. After step 8: reverse handover by the same CAS procedure; the disabled route stays disabled.
