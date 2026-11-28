@@ -1,0 +1,56 @@
+{
+ "authorization": {
+  "actor": "DaniilSydorenko",
+  "environment": "ai-eng-lease-owner",
+  "spec_digest": "10fe84d918ac93e02211c1a889ac4f64aa8e40d00497b6f65ffed8c77e12d57c",
+  "workflow_run_id": "46181346461"
+ },
+ "control": {
+  "changed_by": {
+   "action": "submit",
+   "actor": "DaniilSydorenko",
+   "workflow_run_id": "46181346461"
+  },
+  "state": "ACTIVE"
+ },
+ "progress": {
+  "232": {
+   "evidence": {},
+   "state": "PENDING"
+  }
+ },
+ "revision": 1,
+ "schema": 1,
+ "spec": {
+  "accept_subagent_risk": false,
+  "default_branch": "master",
+  "max_launches": 1,
+  "model": "composer-2.5",
+  "policy": {
+   "continuation": "single",
+   "expires_at": "2026-11-29T19:32:08Z",
+   "integration": "owner_only",
+   "max_repairs": 0,
+   "risk": "low_only"
+  },
+  "queue_id": "hv-batch-1",
+  "repository": "DaniilSydorenko/haversine-geolocation",
+  "schema": 1,
+  "tasks": [
+   {
+    "allowed_paths": [
+     "src/v2/nearest.ts",
+     "spec/v2-nearest.spec.ts"
+    ],
+    "dependencies": [],
+    "issue": 232,
+    "order": 1,
+    "required_checks": [
+     "Gitleaks",
+     "Test and build"
+    ]
+   }
+  ]
+ },
+ "spec_digest": "10fe84d918ac93e02211c1a889ac4f64aa8e40d00497b6f65ffed8c77e12d57c"
+}
