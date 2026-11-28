@@ -327,6 +327,42 @@ def set_progress(store: Any, issue: int, state: str, evidence: Mapping[str, Any]
 
 
 
+def record_repair(store: Any, issue: int, *, expected_spec_digest: str, request_id: str) -> dict[str, Any]:
+    """Write-ahead repair accounting (#231): persist the attempt BEFORE any launch.
+
+    Only for the RUNNING task, strictly +1, never above the authorized
+    ``policy.max_repairs``; a replay with the same request_id is idempotent. If the
+    run crashes after this write and before the launch, the repair is spent
+    (conservative): a repair can never exceed the budget through a retry.
+    """
+    for _ in range(3):
+        observed = store.read()
+        current = load(store, observed)
+        if current is None or current["spec_digest"] != expected_spec_digest:
+            raise QueueError("queue spec changed; repair not recorded")
+        entry = current["progress"].get(str(issue))
+        if entry is None or entry["state"] != "RUNNING":
+            raise QueueError("repair needs the RUNNING queue task")
+        evidence = entry["evidence"]
+        used = evidence.get("repairs_used", 0)
+        if type(used) is not int or used < 0:
+            raise QueueError("repair count invalid")
+        if evidence.get("repair_request_id") == request_id and used >= 1:
+            return current  # idempotent replay
+        if used + 1 > current["spec"]["policy"]["max_repairs"]:
+            raise QueueError("repair budget exhausted")
+        doc = copy.deepcopy(current)
+        doc["progress"][str(issue)]["evidence"] = {**evidence, "repairs_used": used + 1,
+                                                    "repair_request_id": request_id}
+        doc["revision"] = current["revision"] + 1
+        try:
+            _write(store, observed, doc)
+            return doc
+        except RefConflict:
+            continue
+    raise QueueError("repair accounting write kept conflicting; stop")
+
+
 CONTROL_ACTIONS = {"pause": ("PAUSED", {"ACTIVE"}), "resume": ("ACTIVE", {"PAUSED"}),
                    "stop": ("STOPPED", {"ACTIVE", "PAUSED"})}
 
