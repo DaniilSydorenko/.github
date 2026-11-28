@@ -34,6 +34,7 @@ from cursor_protected_dispatch import (
 )
 from cursor_readonly import CursorReadError, global_run_preflight, token_usage_readonly
 import cursor_queue
+import cursor_integration_policy as integration_policy
 import cursor_queue_ops
 import cursor_task_prep
 from cursor_tasks import TASKS, CursorTask, activate, registry, task_for, task_for_issue_number
@@ -122,8 +123,25 @@ def _bound_pr_base_sha(gh: Any, task: CursorTask, pr_url: Any) -> str | None:
     return sha if isinstance(sha, str) and SHA.fullmatch(sha) else None
 
 
+def integration_report(doc: Mapping[str, Any] | None, task: CursorTask, gh: Any,
+                       verdict: Mapping[str, Any], bound_head_sha: str) -> dict[str, Any]:
+    """Report-only #231 decision: never merges; ``may_merge`` stays False while inert."""
+    if doc is None:
+        return {"decision": "OWNER_REQUIRED", "reasons": ["no_queue_policy"], "may_merge": False}
+    try:
+        protected = bool(cursor_queue_ops.required_checks(gh, task.repository, task.default_branch))
+    except Exception:  # noqa: BLE001 - unreadable protection => unverified => STOP
+        protected = False
+    return integration_policy.integration_decision(
+        policy=doc["spec"]["policy"], control_state=doc["control"]["state"],
+        expired=cursor_queue_ops.authorization_gate(doc) == "queue_authorization_expired",
+        verdict=verdict, allowed_paths=list(task.allowed_paths),
+        bound_head_sha=bound_head_sha, branch_protection_verified=protected)
+
+
 def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: CursorTask,
-                   gh: Any, cursor_api: Any) -> dict[str, Any]:
+                   gh: Any, cursor_api: Any, queue_doc: Mapping[str, Any] | None = None
+                   ) -> dict[str, Any]:
     rid, agent_id = state["request_id"], state.get("agent_id")
     source, pr_url = state.get("source_issue_url"), state.get("pr_url")
     if cursor_api is None:
@@ -166,6 +184,8 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
                     next_task="select via sequential_handoff (previous_pr input)")
     if verdict["status"] == ELIGIBLE:
         return out("verify", "INTEGRATION_READY", pr=found["pr_url"], acceptance=verdict,
+                    integration_report=integration_report(queue_doc, task, gh, verdict,
+                                                          found["head_sha"]),
                     owner_action="review and merge the exact head; then run advance")
     if verdict["status"] == "REJECTED":
         return out("verify", "OWNER_ACTION", pr=found["pr_url"], acceptance=verdict,
@@ -211,8 +231,12 @@ def advance(*, store: Any, gh: Any, cursor_api: Any, ctx: Any,
             return _out("observe", "VERIFYING", observation=obs)
         return _out("observe", "HOLD", observation=obs)
     if phase == "VERIFYING":
+        try:
+            queue_doc = cursor_queue.load(store, snap)
+        except Exception:  # noqa: BLE001 - report-only context; absent => owner required
+            queue_doc = None
         return step_verifying(controller=controller, state=state, task=task, gh=gh,
-                              cursor_api=cursor_api)
+                              cursor_api=cursor_api, queue_doc=queue_doc)
     return _out("observe", "OWNER_ACTION", reason="lease_blocked", lease_phase=phase,
                 owner_action="reject after verifying the provider is quiescent")
 
