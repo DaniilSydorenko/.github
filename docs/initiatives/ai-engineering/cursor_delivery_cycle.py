@@ -354,14 +354,20 @@ def _queue_summary(doc: Mapping[str, Any] | None) -> dict[str, Any] | None:
             "next": None if head is None else head.issue}
 
 
+_HEAD_SET_BY_QUEUE: dict[str, str] = {}
+
+
 def _load_queue(store: Any) -> dict[str, Any] | None:
     """Queue from the lease ref tree; activates its tasks. QueueError = STOP."""
     doc = cursor_queue.load(store, store.read())
     if doc is not None:
         activate(cursor_queue.validate_document(doc))
         head = cursor_queue.next_task(doc)
-        if not os.environ.get("AI_ENG_OWNER_GO_ISSUE") and head is not None:
-            os.environ["AI_ENG_OWNER_GO_ISSUE"] = str(head.issue)
+        # The queue head decides. An externally supplied value is kept, but a value
+        # this function set on an earlier load is stale once the head advances.
+        current = os.environ.get("AI_ENG_OWNER_GO_ISSUE")
+        if head is not None and (not current or current == _HEAD_SET_BY_QUEUE.get("issue")):
+            os.environ["AI_ENG_OWNER_GO_ISSUE"] = _HEAD_SET_BY_QUEUE["issue"] = str(head.issue)
     return doc
 
 
