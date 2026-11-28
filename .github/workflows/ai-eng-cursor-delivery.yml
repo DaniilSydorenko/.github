@@ -15,9 +15,10 @@ on:
         required: true
         type: choice
         options: ['advance', 'reject', 'submit-queue', 'reorder-queue']
-      issue:
-        description: 'Queued issue number; empty = the head of the owner queue'
-        type: string
+      queue_repository:
+        description: 'submit-queue: target repository (public targets only; private repositories are not selectable)'
+        type: choice
+        options: ['DaniilSydorenko/haversine-geolocation']
         required: false
       bootstrap:
         description: 'advance from IDLE with no previous accepted managed merge (owner bootstrap)'
@@ -40,7 +41,7 @@ on:
         type: string
         required: false
       queue_request:
-        description: 'submit-queue: JSON {queue_id, repository, issues, allowed_paths, dependencies?, accept_subagent_risk?, max_launches?}'
+        description: 'submit-queue: JSON {queue_id, issues, allowed_paths, dependencies?, accept_subagent_risk?, max_launches?}'
         type: string
         required: false
       expected_queue_revision:
@@ -96,7 +97,7 @@ jobs:
         working-directory: docs/initiatives/ai-engineering
         env:
           AI_ENG_APPROVED_OPERATION: ${{ inputs.action == 'reject' && 'cursor-lease-reject' || 'cursor-managed-delivery' }}
-          AI_ENG_OWNER_GO_ISSUE: ${{ inputs.issue }}
+          AI_ENG_OWNER_GO_ISSUE: ''  # the queue head decides; no free-text issue input
           AI_ENG_LEASE_WRITER_TOKEN: ${{ steps.lease-app.outputs.token }}
           # Lease-custody audit (managed_cursor_launch._trusted_lease_ref_audit):
           # same admin-read ruleset token and App id as the OpenHands G3 audit.
@@ -117,6 +118,7 @@ jobs:
           INPUT_EXPECTED_LEASE_SHA: ${{ inputs.expected_lease_sha }}
           INPUT_PR_URL: ${{ inputs.pr_url }}
           INPUT_QUEUE_REQUEST: ${{ inputs.queue_request }}
+          INPUT_QUEUE_REPOSITORY: ${{ inputs.queue_repository }}
           INPUT_EXPECTED_QUEUE_REVISION: ${{ inputs.expected_queue_revision }}
           INPUT_ISSUE_ORDER: ${{ inputs.issue_order }}
         run: |
@@ -127,7 +129,7 @@ jobs:
             if [ -n "$INPUT_PREVIOUS_PR" ]; then args+=(--previous-pr "$INPUT_PREVIOUS_PR"); fi
             args+=(--max-steps 8)
           elif [ "$INPUT_ACTION" = "submit-queue" ]; then
-            args+=(--request-json "$INPUT_QUEUE_REQUEST" --expected-queue-revision "${INPUT_EXPECTED_QUEUE_REVISION:-none}")
+            args+=(--request-json "$INPUT_QUEUE_REQUEST" --repository "$INPUT_QUEUE_REPOSITORY" --expected-queue-revision "${INPUT_EXPECTED_QUEUE_REVISION:-none}")
           elif [ "$INPUT_ACTION" = "reorder-queue" ]; then
             args+=(--issue-order "$INPUT_ISSUE_ORDER" --expected-queue-revision "$INPUT_EXPECTED_QUEUE_REVISION")
           else

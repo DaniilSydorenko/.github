@@ -152,6 +152,60 @@ class SyncProgressTests(unittest.TestCase):
         self.assertEqual(q.next_task(done).issue, 7)
 
 
+class InterruptionTests(unittest.TestCase):
+    """Phase 1 stops fail-closed with recoverable evidence (full reconcile = #230)."""
+
+    def setUp(self):
+        self.store = TreeRef()
+        self.doc = q.submit(self.store, spec(issues=(1, 7)), expected_queue_revision=None, **AUTH)
+        self.tasks = {t.issue: t for t in q.validate_document(self.doc)}
+
+    def run_dispatch_phase(self):
+        from github_ref_lease import Controller
+        Controller(self.store).acquire("seq-0000000000000001", f"https://github.com/{LK}/issues/1")
+
+    def test_crash_after_release_before_done_persisted_never_relaunches(self):
+        self.run_dispatch_phase()
+        self.doc = ops.sync_progress(self.store, self.doc, {"step": "dispatch"}, workflow_run_id="1")
+        # Lease released (IDLE) but the DONE write never happened.
+        self.store.state = {**self.store.state, "phase": "IDLE", "request_id": None,
+                            "agent_id": None, "run_id": None, "pr_url": None,
+                            "source_issue_url": None}
+        # A rerun without a RELEASED outcome must not advance or reset the queue.
+        self.assertIsNone(ops.sync_progress(self.store, self.doc, {"step": "dispatch",
+                          "outcome": "DISPATCH_ATTEMPTED"}, workflow_run_id="2"))
+        self.assertEqual(self.doc["progress"]["1"]["state"], "RUNNING")
+        self.assertEqual(self.doc["progress"]["1"]["evidence"]["request_id"], "seq-0000000000000001")
+        # IDLE lease + RUNNING head: no dispatch for the head, none for the next task.
+        self.assertEqual(ops.dispatch_gate(self.doc, self.tasks[1]), "queue_head_running")
+        self.assertEqual(ops.dispatch_gate(self.doc, self.tasks[7]), "task_is_not_queue_head")
+
+    def test_crash_after_dispatch_before_running_persisted_is_recovered(self):
+        import cursor_delivery_cycle as cycle
+        self.run_dispatch_phase()  # lease RESERVED (acquired, POST outcome unknown), queue still PENDING
+        with patch.dict("os.environ", {}, clear=True):
+            cycle._load_queue(self.store)  # activates the queue's task registry
+        self.addCleanup(cursor_tasks.deactivate)
+        calls = []
+        out = cycle.advance(store=self.store, gh=None, cursor_api=None, ctx=None, attestations={},
+                            dispatch=lambda s: calls.append(s) or {})
+        self.assertEqual(calls, [])  # a non-IDLE lease never dispatches again
+        self.assertEqual((out["outcome"], out["lease_phase"]), ("OWNER_ACTION", "RESERVED"))
+        doc = ops.sync_progress(self.store, self.doc, out, workflow_run_id="2")
+        self.assertEqual(doc["progress"]["1"]["state"], "RUNNING")
+        self.assertIsNone(ops.sync_progress(self.store, doc, out, workflow_run_id="3"))  # idempotent
+
+    def test_running_task_counts_against_the_launch_limit(self):
+        store = TreeRef()
+        s1 = spec(issues=(1, 7))
+        s1["max_launches"] = 1
+        doc = q.submit(store, s1, expected_queue_revision=None, **AUTH)
+        doc = q.set_progress(store, 1, "RUNNING", {}, expected_spec_digest=doc["spec_digest"])
+        doc = q.set_progress(store, 1, "DONE", {}, expected_spec_digest=doc["spec_digest"])
+        tasks = {t.issue: t for t in q.validate_document(doc)}
+        self.assertEqual(ops.dispatch_gate(doc, tasks[7]), "queue_launch_limit_reached")
+
+
 class CycleQueueWiringTests(unittest.TestCase):
     def tearDown(self):
         cursor_tasks.deactivate()
@@ -195,7 +249,8 @@ class CycleQueueWiringTests(unittest.TestCase):
                "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "46200000009",
                "AI_ENG_APPROVED_OPERATION": "cursor-managed-delivery"}
-        argv = ["submit-queue", "--request-json", json.dumps(REQUEST),
+        body = {k: v for k, v in REQUEST.items() if k != "repository"}
+        argv = ["submit-queue", "--request-json", json.dumps(body), "--repository", LK,
                 "--expected-queue-revision", "none"]
         with patch.object(cycle, "_live", lambda: (store, FakeGH(lk_routes()), None)):
             with patch.dict("os.environ", {**env, "GITHUB_ACTOR": "someone"}, clear=True):
@@ -203,6 +258,14 @@ class CycleQueueWiringTests(unittest.TestCase):
             self.assertIsNone(q.load(store, store.read()))
             with patch.dict("os.environ", env, clear=True):
                 self.assertEqual(cycle.main(argv), 0)
+        # Free-text repository in the request, or no repository input: refused.
+        for bad in (["submit-queue", "--request-json", json.dumps(REQUEST), "--repository", LK],
+                    ["submit-queue", "--request-json", json.dumps(body)]):
+            store2 = TreeRef()
+            with patch.object(cycle, "_live", lambda: (store2, FakeGH(lk_routes()), None)), \
+                    patch.dict("os.environ", env, clear=True):
+                self.assertEqual(cycle.main(bad), 3)
+            self.assertIsNone(q.load(store2, store2.read()))
         doc = q.load(store, store.read())
         self.assertEqual(doc["authorization"]["workflow_run_id"], "46200000009")
         self.assertEqual([t["issue"] for t in doc["spec"]["tasks"]], [1, 7, 5])

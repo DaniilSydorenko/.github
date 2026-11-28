@@ -534,7 +534,12 @@ def _submit_main(store: Any, gh: Any, args: Any) -> dict[str, Any]:
         else int(args.expected_queue_revision)
     try:
         if args.action == "submit-queue":
-            spec = cursor_queue_ops.build_spec(gh, json.loads(args.request_json))
+            request = json.loads(args.request_json)
+            # The repository arrives only through a choice input limited to public
+            # targets; free text can never name a private repository (#226).
+            if not isinstance(request, dict) or "repository" in request or not args.repository:
+                raise ValueError("repository must come from the repository input only")
+            spec = cursor_queue_ops.build_spec(gh, {**request, "repository": args.repository})
             doc = cursor_queue.submit(store, spec, workflow_run_id=run_id, actor=actor,
                                       expected_queue_revision=expected)
         else:
@@ -561,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("preflight")
     subq = sub.add_parser("submit-queue")
     subq.add_argument("--request-json", required=True)
+    subq.add_argument("--repository", default="")
     subq.add_argument("--expected-queue-revision")
     reo = sub.add_parser("reorder-queue")
     reo.add_argument("--issue-order", required=True)
