@@ -65,3 +65,18 @@ The engine hard-codes the control repository in `cursor_protected_dispatch.py`, 
 10. First private queue only after the owner approves its exact specification.
 
 Rollback until step 8: delete the private repository, no public change. After step 8: reverse handover by the same CAS procedure; the disabled route stays disabled.
+
+
+## Status and single owner checklist (2026-11-28)
+
+Done in this public repository: engine parameterization (`control_plane.py`; one reviewed constant, fail-closed, private targets accepted only when the running repository is exactly `DaniilSydorenko/engineering-autopilot`).
+
+Owner checklist (each item is a concrete operation needing explicit approval; nothing is created, transferred or switched before then):
+
+1. [ ] Create private repository `DaniilSydorenko/engineering-autopilot` (creation already approved in principle), default branch `main` protected (PR review, required `offline-tests`).
+2. [ ] Environments in it: `ai-eng-lease-owner` (required reviewer = owner, `main` only), `cursor-readonly-preflight`.
+3. [ ] Lease-writer GitHub App installation limited to that repository: Contents write, Metadata read; target-read installation with the read-only permissions in the credentials table; ruleset audit token (Administration read).
+4. [ ] Secrets: App id/private key, Cursor API key (spend limit set), owner attestations as environment variables.
+5. [ ] Cutover window for steps 7-8 (disable public route first, atomic CAS handover, replay-hash list verified by digest).
+
+After items 1-4, the next engineering step is copying the engine unchanged and running its offline tests there, then the read-only parity check.
