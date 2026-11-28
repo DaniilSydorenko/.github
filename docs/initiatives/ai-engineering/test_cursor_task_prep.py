@@ -113,5 +113,45 @@ class PrepareTests(unittest.TestCase):
         self.assertTrue(all(c.startswith(f"/repos/{HV}") for c in gh.calls))
 
 
+class PrepareCliTests(unittest.TestCase):
+    """The probe-side action: read-only, proposal validated through the real submit path."""
+    ENV = {"GITHUB_REPOSITORY": "DaniilSydorenko/.github", "GITHUB_ACTOR": "DaniilSydorenko",
+           "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+           "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "9",
+           "AI_ENG_APPROVED_OPERATION": "cursor-readonly-preflight"}
+
+    def run_cli(self, gh, env=None, repo=HV, issues="240"):
+        import argparse
+        from unittest.mock import patch
+        import cursor_delivery_cycle as cycle
+        args = argparse.Namespace(repository=repo, issues=issues, queue_id="hv-1")
+        with patch.dict("os.environ", self.ENV if env is None else env, clear=True):
+            return cycle._prepare_main(args, gh)
+
+    def gh(self):
+        r = routes({240: ("fix(distance): x", "Change `src/v2/distance.ts`.\n- [ ] rejects y")})
+        r[f"/repos/{HV}/rules/branches/master"] = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "quality"}]}}]
+        return FakeGH(r)
+
+    def test_prepared_proposal_validates_through_build_spec_without_writes(self):
+        out = self.run_cli(self.gh())
+        self.assertEqual((out["step"], out["outcome"]), ("prepare", "PREPARED"))
+        self.assertEqual(out["validated_spec_tasks"], [240])
+
+    def test_wrong_context_writer_token_and_private_target_are_refused(self):
+        self.assertEqual(self.run_cli(self.gh(), env={**self.ENV, "GITHUB_ACTOR": "x"})["outcome"], "STOP")
+        self.assertEqual(self.run_cli(self.gh(), env={**self.ENV, "AI_ENG_LEASE_WRITER_TOKEN": "t"})["reason"],
+                         "writer_credential_in_readonly_job")
+        out = self.run_cli(FakeGH({}), repo="DaniilSydorenko/listing-kit")
+        self.assertEqual((out["outcome"], out["reason"]), ("STOP", "prepare_refused"))
+
+    def test_needs_owner_is_reported_not_validated(self):
+        gh = FakeGH(routes({240: ("t", "no files named")}))
+        out = self.run_cli(gh)
+        self.assertEqual(out["outcome"], "NEEDS_OWNER")
+        self.assertNotIn("validated_spec_tasks", out)
+
+
 if __name__ == "__main__":
     unittest.main()

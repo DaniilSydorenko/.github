@@ -11,6 +11,25 @@ on:
       - '.github/workflows/ai-eng-cursor-api-probe.yml'
       - 'docs/initiatives/ai-engineering/cursor_delivery_cycle.py'
   workflow_dispatch:
+    inputs:
+      action:
+        description: 'preflight = admission read-only check; prepare = read-only task preparation proposal (#229)'
+        type: choice
+        options: ['preflight', 'prepare']
+        default: 'preflight'
+      prepare_repository:
+        description: 'prepare: target repository (public targets only; private ones are not selectable)'
+        type: choice
+        options: ['DaniilSydorenko/haversine-geolocation']
+        required: false
+      prepare_issues:
+        description: 'prepare: comma-separated issue numbers in queue order'
+        type: string
+        required: false
+      prepare_queue_id:
+        description: 'prepare: queue id for the proposed request (lowercase letters, digits, hyphens)'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -65,7 +84,26 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Read-only task preparation (GitHub GET only; proposal, not authority)
+        if: inputs.action == 'prepare'
+        env:
+          AI_ENG_APPROVED_OPERATION: cursor-readonly-preflight
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_REPOSITORY: ${{ inputs.prepare_repository }}
+          INPUT_ISSUES: ${{ inputs.prepare_issues }}
+          INPUT_QUEUE_ID: ${{ inputs.prepare_queue_id }}
+        run: |
+          set -euo pipefail
+          python3 cursor_delivery_cycle.py prepare --repository "$INPUT_REPOSITORY" \
+            --issues "$INPUT_ISSUES" --queue-id "$INPUT_QUEUE_ID" | tee prepare.json
+          {
+            echo "### Task preparation (read-only, no approval, no POST, no lease write)"
+            echo '```json'
+            cat prepare.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Read-only admission preflight (GitHub + Cursor GET only)
+        if: inputs.action != 'prepare'
         env:
           AI_ENG_APPROVED_OPERATION: cursor-readonly-preflight
           AI_ENG_OWNER_GO_ISSUE: ''  # empty = evaluate the head of the owner queue (#226)
