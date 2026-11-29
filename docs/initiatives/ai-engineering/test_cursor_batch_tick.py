@@ -162,9 +162,13 @@ class TickWorkflowBoundaryTests(unittest.TestCase):
 
     def test_tick_yields_to_a_pending_delivery_or_control_run(self):
         _, gate, _ = self._jobs()
-        self.assertIn("ai-eng-cursor-delivery.yml/runs?status=${st}", gate)
-        for st in ("queued", "waiting", "pending"):
-            self.assertIn(st, gate)
+        script = (self.WF.parents[2] / "docs/initiatives/ai-engineering/tick_yield.sh").read_text()
+        self.assertIn("ai-eng-cursor-delivery.yml/runs", script)
+        for st in ("queued", "waiting", "pending", "cancelled", "success"):
+            self.assertIn(st, script)
+        self.assertIn('[[ "$cancelled" > "$success" ]]', script)  # durable, no time window
+        self.assertNotIn("minutes ago", script)
+        self.assertIn("tick_yield.sh", gate)
         self.assertIn("act: ${{ steps.decide.outputs.act }}", gate)
         self.assertIn('os.environ["CLEAR"] == "true"', gate)
         self.assertNotIn("AI_ENG_LEASE_WRITER_TOKEN", gate)
@@ -172,7 +176,7 @@ class TickWorkflowBoundaryTests(unittest.TestCase):
     def test_tick_rechecks_for_the_admission_race_and_has_actions_read(self):
         head, gate, tick = self._jobs()
         self.assertIn("id: race", tick)
-        self.assertIn("status=cancelled&created=>=${since}", tick)
+        self.assertIn("tick_yield.sh", tick)
         self.assertIn("actions: read", gate)
         self.assertIn("actions: read", tick)
         after = tick.split("id: race", 1)[1]

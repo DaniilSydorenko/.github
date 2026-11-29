@@ -54,15 +54,7 @@ jobs:
         id: yield
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          n=0
-          for st in queued waiting pending; do
-            c=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ai-eng-cursor-delivery.yml/runs?status=${st}&per_page=1" --jq '.total_count')
-            n=$((n + c))
-          done
-          echo "pending_delivery_runs=${n}"
-          echo "clear=$([ "$n" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        run: bash docs/initiatives/ai-engineering/tick_yield.sh
       - name: Decide
         id: decide
         env:
@@ -95,23 +87,12 @@ jobs:
           persist-credentials: false
       # Race between the read-only gate and admission to the shared group: a control run queued
       # in between is cancelled by this job's own enqueue (newest pending wins). Re-read the
-      # delivery runs; a waiting run, or one cancelled in the last 35 minutes, aborts this tick.
+      # delivery runs (tick_yield.sh): a waiting run, or an unreconciled cancelled run, aborts this tick.
       - name: Re-check delivery/control runs (admission race)
         id: race
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          n=0
-          for st in queued waiting pending; do
-            c=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ai-eng-cursor-delivery.yml/runs?status=${st}&per_page=1" --jq '.total_count')
-            n=$((n + c))
-          done
-          since=$(date -u -d '35 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
-          c=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ai-eng-cursor-delivery.yml/runs?status=cancelled&created=>=${since}&per_page=1" --jq '.total_count')
-          n=$((n + c))
-          echo "delivery_runs_blocking_tick=${n}"
-          echo "clear=$([ "$n" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        run: bash docs/initiatives/ai-engineering/tick_yield.sh
       - name: Repository name
         if: steps.race.outputs.clear == 'true'
         id: repo
