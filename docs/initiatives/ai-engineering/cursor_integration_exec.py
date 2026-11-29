@@ -41,3 +41,28 @@ def merge_exact_head(transport: Any, *, repository: str, pr_number: int, head_sh
         return {"outcome": "MERGED", "merged": True, "merge_sha": result.get("sha"),
                 "exact_head": head_sha}
     return stop("merge_refused_by_github", detail=str((result or {}).get("message"))[:200])
+
+
+class GitHubMergeTransport:
+    """Write transport for the exact-head merge. Built only from an explicit target-repository
+    credential (``AI_ENG_TARGET_MERGE_TOKEN``); reads reuse the read-only client."""
+
+    def __init__(self, token: str, reader: Any):
+        self._token, self._reader = token, reader
+
+    def get_json(self, path: str, params: Any = None) -> Any:
+        return self._reader.get_json(path, params)
+
+    def put_json(self, path: str, body: Mapping[str, Any]) -> Any:
+        import json
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(
+            "https://api.github.com" + path, data=json.dumps(body).encode(), method="PUT",
+            headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {self._token}",
+                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ai-eng-exact-head-merge"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode() or "null")
+        except urllib.error.HTTPError as exc:  # 405/409: head moved or not mergeable
+            return {"merged": False, "message": f"http_{exc.code}"}
