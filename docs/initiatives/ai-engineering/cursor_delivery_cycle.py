@@ -163,6 +163,17 @@ def _merge_transport(gh: Any) -> Any:
     return cursor_integration_exec.GitHubMergeTransport(token, gh) if token else None
 
 
+def _trusted_merger(queue_doc: Mapping[str, Any] | None) -> str | None:
+    """Login of the policy merge credential, only for a queue whose policy is low_risk_auto.
+
+    Used to reconcile a merge that already happened (crash before verification/release); any
+    other non-owner merger stays untrusted. No queue policy or owner_only => None.
+    """
+    actor = os.environ.get("AI_ENG_TARGET_MERGE_ACTOR")
+    policy = ((queue_doc or {}).get("spec") or {}).get("policy") or {}
+    return actor if actor and policy.get("integration") == "low_risk_auto" else None
+
+
 def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: CursorTask,
                    gh: Any, cursor_api: Any, queue_doc: Mapping[str, Any] | None = None,
                    merge_transport: Any = None) -> dict[str, Any]:
@@ -200,7 +211,9 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
     if pr_url == source:
         controller.bind_generated_pr(rid, expected_issue_url=source,
                                      generated_pr_url=found["pr_url"])
-    verdict = evaluate(gh, task, pr_number=found["pr_number"], bound_head_sha=found["head_sha"])
+    merger = _trusted_merger(queue_doc)
+    verdict = evaluate(gh, task, pr_number=found["pr_number"], bound_head_sha=found["head_sha"],
+                       trusted_merger=merger)
     merge_evidence: dict[str, Any] = {}
     report: dict[str, Any] | None = None
     if verdict["status"] == ELIGIBLE:
@@ -208,7 +221,6 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
         # Live exact-head merge only when the policy is activated (may_merge) and a write
         # transport exists. The merge is re-read from GitHub; success flows into the SAME
         # INTEGRATED release below, so no new release proof is introduced.
-        merger = os.environ.get("AI_ENG_TARGET_MERGE_ACTOR")  # login of the merge credential
         if report.get("may_merge") is True and merge_transport is not None and merger:
             merged = cursor_integration_exec.merge_exact_head(
                 merge_transport, repository=task.repository, pr_number=found["pr_number"],

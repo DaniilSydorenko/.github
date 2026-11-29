@@ -116,6 +116,78 @@ class LiveMergeTests(unittest.TestCase):
         self.assertNotEqual(out["outcome"], "RELEASED")
 
 
+class ReconcileAfterInterruptionTests(LiveMergeTests):
+    """Crash after the bot merged but before verification/release: the next run reconciles."""
+
+    def merged_routes(self, merger):
+        return {**gh_routes(pr=pr_body(state="closed", merged=True, merged_by=merger), open_prs=[]),
+                f"/repos/{TASK.repository}/rules/branches/{TASK.default_branch}": []}
+
+    def test_policy_merger_merge_is_reconciled_without_any_put(self):
+        routes = self.merged_routes(BOT)
+        gh = FakeGH(routes)
+        out, store, tr = self.run_verify(routes=routes, transport=Transport(gh))
+        self.assertEqual((out["outcome"], tr.puts, store.state["phase"]), ("RELEASED", [], "IDLE"))
+        self.assertEqual(out["acceptance"]["reason"], "policy_merged_verified_head")
+
+    def test_arbitrary_or_unpolicied_non_owner_merge_is_still_untrusted(self):
+        for kw in ({"routes": self.merged_routes("someone-else")},
+                   {"routes": self.merged_routes(BOT), "actor": None},
+                   {"routes": self.merged_routes(BOT),
+                    "doc": {**DOC, "spec": {"policy": {**DOC["spec"]["policy"],
+                                                       "integration": "owner_only"}}}}):
+            out, store, _ = self.run_verify(**kw)
+            self.assertEqual((out["outcome"], store.state["phase"]), ("HOLD", "VERIFYING"), kw)
+
+
+class EndToEndQueueTests(unittest.TestCase):
+    """Real queue + lease on a fake ref: verified merge -> RELEASED -> head DONE -> next issue."""
+
+    def tearDown(self):
+        import cursor_tasks
+        cursor_tasks.deactivate()
+
+    def test_merge_releases_marks_done_and_unlocks_the_next_issue(self):
+        import cursor_queue as q
+        import cursor_queue_ops as ops
+        from github_ref_lease import Controller
+        from test_cursor_queue import AUTH, HV, TreeRef, spec
+        store = TreeRef()
+        s = spec(issues=(TASK.issue, 221), default_branch=TASK.default_branch)
+        s["tasks"][0].update(allowed_paths=list(TASK.allowed_paths),
+                             required_checks=list(TASK.required_checks))
+        s["policy"].update(integration="low_risk_auto", continuation="sequential")
+        doc = q.submit(store, s, expected_queue_revision=None, **AUTH)
+        with patch.dict(os.environ, {}, clear=True):
+            cycle._load_queue(store)  # activates the queue's task registry
+        gate = Controller(store)
+        gate.acquire(RID, TASK.issue_url)
+        gate.transition(RID, "RESERVED", "DISPATCHING")
+        gate.transition(RID, "DISPATCHING", "RUNNING", run_id="run-00000000-0000-0000-0000-0000000000aa")
+        gate.transition(RID, "RUNNING", "VERIFYING")
+        gate.bind_generated_pr(RID, expected_issue_url=TASK.issue_url, generated_pr_url=PR)
+        doc = q.set_progress(store, TASK.issue, "RUNNING", {"request_id": RID},
+                             expected_spec_digest=doc["spec_digest"])
+        gh = FakeGH({**gh_routes(), f"/repos/{TASK.repository}/rules/branches/{TASK.default_branch}": [
+            {"type": "required_status_checks",
+             "parameters": {"required_status_checks": [{"context": "ci"}]}}]})
+        tr = Transport(gh)
+        with patch.object(pol, "AUTO_INTEGRATION_ACTIVE", True), \
+                patch.object(cycle, "_merge_transport", lambda g: tr), \
+                patch.dict(os.environ, {"AI_ENG_TARGET_MERGE_ACTOR": BOT}, clear=False):
+            out = cycle.advance(store=store, gh=gh, cursor_api=FakeCursor(), ctx=CTX,
+                                attestations=ALL_ATTESTED, dispatch=lambda s_: {"decision": "STOP"})
+        self.assertEqual(out["outcome"], "RELEASED", out)
+        self.assertEqual(len(tr.puts), 1)
+        self.assertEqual(store.read().state["phase"], "IDLE")
+        done = ops.sync_progress(store, q.load(store, store.read()), out, workflow_run_id="9")
+        self.assertEqual(done["progress"][str(TASK.issue)]["state"], "DONE")
+        self.assertEqual(done["progress"][str(TASK.issue)]["evidence"]["merge_sha"], MERGE)
+        nxt = q.next_task(done)
+        self.assertEqual(nxt.issue, 221)
+        self.assertIsNone(ops.dispatch_gate(done, nxt))  # in order, launch budget left
+
+
 class TransportDefaultTests(unittest.TestCase):
     def test_no_token_means_no_transport(self):
         with patch.dict(os.environ, {}, clear=True):
