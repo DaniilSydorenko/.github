@@ -34,7 +34,8 @@ def merge_on_default(gh: Any, task: CursorTask, merge_sha: Any) -> bool:
             and compare.get("behind_by") == 0)
 
 
-def evaluate(gh: Any, task: CursorTask, *, pr_number: int, bound_head_sha: str) -> dict[str, Any]:
+def evaluate(gh: Any, task: CursorTask, *, pr_number: int, bound_head_sha: str,
+             trusted_merger: str | None = None) -> dict[str, Any]:
     """Status: INTEGRATED | INTEGRATION_ELIGIBLE | PENDING_CI | REJECTED | STOP.
     Every status except INTEGRATED keeps the lease."""
     pr = gh.get_json(f"/repos/{task.repository}/pulls/{pr_number}")
@@ -67,7 +68,7 @@ def evaluate(gh: Any, task: CursorTask, *, pr_number: int, bound_head_sha: str) 
     if pr.get("merged") is True:
         merged_by = (pr.get("merged_by") or {}).get("login")
         merge_sha = pr.get("merge_commit_sha")
-        if merged_by != OWNER:
+        if merged_by != OWNER and not (trusted_merger and merged_by == trusted_merger):
             return {"status": "STOP", "reason": "merged_by_non_owner",
                     "merged_by": merged_by, **evidence}
         if ci != "SUCCESS":
@@ -76,7 +77,9 @@ def evaluate(gh: Any, task: CursorTask, *, pr_number: int, bound_head_sha: str) 
         if not merge_on_default(gh, task, merge_sha):
             return {"status": "STOP", "reason": "merge_commit_not_on_default_branch",
                     "merge_sha": merge_sha, **evidence}
-        return {"status": "INTEGRATED", "reason": "owner_merged_verified_head",
+        return {"status": "INTEGRATED",
+                "reason": ("owner_merged_verified_head" if merged_by == OWNER
+                           else "policy_merged_verified_head"),
                 "merged_by": merged_by, "merge_sha": merge_sha, **evidence}
     if pr.get("state") != "open":
         return {"status": "STOP", "reason": "pr_state_unverified", "state": pr.get("state")}

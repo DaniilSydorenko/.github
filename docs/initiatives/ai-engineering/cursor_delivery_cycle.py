@@ -34,6 +34,7 @@ from cursor_protected_dispatch import (
 )
 from cursor_readonly import CursorReadError, global_run_preflight, token_usage_readonly
 import cursor_queue
+import cursor_integration_exec
 import cursor_integration_policy as integration_policy
 import cursor_queue_ops
 import cursor_task_prep
@@ -156,9 +157,15 @@ def repair_report(doc: Mapping[str, Any] | None, task: CursorTask, state: Mappin
         provider_state_clear=state.get("phase") == "VERIFYING")
 
 
+def _merge_transport(gh: Any) -> Any:
+    """Write transport only with an explicit target credential; None keeps everything report-only."""
+    token = os.environ.get("AI_ENG_TARGET_MERGE_TOKEN")
+    return cursor_integration_exec.GitHubMergeTransport(token, gh) if token else None
+
+
 def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: CursorTask,
-                   gh: Any, cursor_api: Any, queue_doc: Mapping[str, Any] | None = None
-                   ) -> dict[str, Any]:
+                   gh: Any, cursor_api: Any, queue_doc: Mapping[str, Any] | None = None,
+                   merge_transport: Any = None) -> dict[str, Any]:
     rid, agent_id = state["request_id"], state.get("agent_id")
     source, pr_url = state.get("source_issue_url"), state.get("pr_url")
     if cursor_api is None:
@@ -194,15 +201,37 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
         controller.bind_generated_pr(rid, expected_issue_url=source,
                                      generated_pr_url=found["pr_url"])
     verdict = evaluate(gh, task, pr_number=found["pr_number"], bound_head_sha=found["head_sha"])
+    merge_evidence: dict[str, Any] = {}
+    report: dict[str, Any] | None = None
+    if verdict["status"] == ELIGIBLE:
+        report = integration_report(queue_doc, task, gh, verdict, found["head_sha"])
+        # Live exact-head merge only when the policy is activated (may_merge) and a write
+        # transport exists. The merge is re-read from GitHub; success flows into the SAME
+        # INTEGRATED release below, so no new release proof is introduced.
+        merger = os.environ.get("AI_ENG_TARGET_MERGE_ACTOR")  # login of the merge credential
+        if report.get("may_merge") is True and merge_transport is not None and merger:
+            merged = cursor_integration_exec.merge_exact_head(
+                merge_transport, repository=task.repository, pr_number=found["pr_number"],
+                head_sha=found["head_sha"], decision=report, allowed_paths=list(task.allowed_paths))
+            if merged.get("merged") is not True:
+                return out("verify", "OWNER_ACTION", pr=found["pr_url"], acceptance=verdict,
+                            integration_report=report, merge=merged, reason=merged.get("reason"),
+                            owner_action="merge was refused; review the PR, then run advance")
+            after = evaluate(gh, task, pr_number=found["pr_number"],
+                             bound_head_sha=found["head_sha"], trusted_merger=merger)
+            if after["status"] != "INTEGRATED" or after.get("merge_sha") != merged.get("merge_sha"):
+                return out("verify", "OWNER_ACTION", pr=found["pr_url"], acceptance=after,
+                            merge=merged, reason="merge_not_verified",
+                            owner_action="verify the merge manually; the lease is kept")
+            verdict, merge_evidence = after, {"merge": merged}
     if verdict["status"] == "INTEGRATED":
         controller.release_verified(rid, provider_terminal=True, integration_accepted=True,
                                     manual_approval=True)
-        return out("verify", "RELEASED", pr=found["pr_url"], acceptance=verdict,
+        return out("verify", "RELEASED", pr=found["pr_url"], acceptance=verdict, **merge_evidence,
                     next_task="select via sequential_handoff (previous_pr input)")
     if verdict["status"] == ELIGIBLE:
         return out("verify", "INTEGRATION_READY", pr=found["pr_url"], acceptance=verdict,
-                    integration_report=integration_report(queue_doc, task, gh, verdict,
-                                                          found["head_sha"]),
+                    integration_report=report,
                     owner_action="review and merge the exact head; then run advance")
     if verdict["status"] == "REJECTED":
         return out("verify", "OWNER_ACTION", pr=found["pr_url"], acceptance=verdict,
@@ -254,7 +283,8 @@ def advance(*, store: Any, gh: Any, cursor_api: Any, ctx: Any,
         except Exception:  # noqa: BLE001 - report-only context; absent => owner required
             queue_doc = None
         return step_verifying(controller=controller, state=state, task=task, gh=gh,
-                              cursor_api=cursor_api, queue_doc=queue_doc)
+                              cursor_api=cursor_api, queue_doc=queue_doc,
+                              merge_transport=_merge_transport(gh))
     return _out("observe", "OWNER_ACTION", reason="lease_blocked", lease_phase=phase,
                 owner_action="reject after verifying the provider is quiescent")
 
