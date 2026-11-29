@@ -47,7 +47,7 @@ def build_spec(gh: Any, request: Any, *, now: datetime | None = None) -> dict[st
     if not isinstance(request, dict) or not set(request) <= {
             "queue_id", "repository", "issues", "allowed_paths", "dependencies",
             "accept_subagent_risk", "max_launches", "ttl_hours", "max_repairs",
-            "integration", "continuation"}:
+            "integration", "continuation", "approval"}:
         raise q.QueueError("queue request shape invalid")
     repository = request.get("repository")
     if repository not in q.ALLOWED_REPOSITORIES:
@@ -104,10 +104,20 @@ def policy_from_request(request: Mapping[str, Any], now: datetime | None) -> dic
     if type(ttl) is not int or not 1 <= ttl <= 168:
         raise q.QueueError("ttl_hours must be an integer 1..168")
     start = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
-    return {"expires_at": (start + timedelta(hours=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "max_repairs": request.get("max_repairs", 0),
-            "integration": request.get("integration", "owner_only"),
-            "continuation": request.get("continuation", "single"), "risk": "low_only"}
+    policy = {"expires_at": (start + timedelta(hours=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "max_repairs": request.get("max_repairs", 0),
+              "integration": request.get("integration", "owner_only"),
+              "continuation": request.get("continuation", "single"), "risk": "low_only"}
+    approval = request.get("approval", "per_run")
+    if approval not in q.APPROVALS:
+        raise q.QueueError("approval must be per_run or batch")
+    if approval == "batch":
+        # Bounded batch (#230 B): sequential only and a short window; recorded in the
+        # digest, so it can never be added or widened after the reviewer-gated submit.
+        if policy["continuation"] != "sequential" or ttl > q.MAX_BATCH_TTL_HOURS:
+            raise q.QueueError("batch approval needs sequential continuation and ttl <= 24h")
+        policy["approval"] = "batch"
+    return policy
 
 
 def authorization_gate(doc: Mapping[str, Any], now: datetime | None = None) -> str | None:

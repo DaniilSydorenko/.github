@@ -431,17 +431,44 @@ def _readonly_main() -> dict[str, Any]:
     return {**result, "queue": _queue_summary(doc)}
 
 
+def _tick_gate_main() -> dict[str, Any]:
+    """Read-only gate job of the bounded-batch tick (#230 B): no writer token, no environment.
+
+    Output is only ``act`` plus a public-safe reason; an untrusted trigger, a missing
+    or non-batch queue, or any doubt is a NO-OP that never reaches the privileged job.
+    """
+    import cursor_batch_tick
+
+    if os.environ.get("AI_ENG_LEASE_WRITER_TOKEN"):
+        return _out("tick-gate", "STOP", reason="writer_credential_in_readonly_job", act=False)
+    gh_token = os.environ.get("GH_TOKEN")
+    if not gh_token:
+        return _out("tick-gate", "STOP", reason="github_token_missing", act=False)
+    try:
+        store = GitHubRefStore(LEASE_REPO, gh_token, LEASE_REF)
+        doc = _load_queue(store)
+        gate = cursor_batch_tick.tick_gate(doc, store.read().state)
+    except Exception as exc:  # noqa: BLE001 - any doubt => no-op
+        return _out("tick-gate", "NOOP", reason="queue_or_lease_unreadable", act=False,
+                    detail=type(exc).__name__)
+    return _out("tick-gate", "ACT" if gate["act"] else "NOOP", **gate)
+
+
 def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
                    previous_pr: int | None,
                    readonly: bool = False,
-                   queue_doc: Mapping[str, Any] | None = None
+                   queue_doc: Mapping[str, Any] | None = None,
+                   context: Callable[[Mapping[str, Any]], Any] | None = None
                    ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     from cursor_protected_dispatch import _live_writers, live_main_sha
     from openhands_issue_contract import live_preflight
     from trusted_github_evidence import collect_task_evidence
 
     def dispatch(lease_state: Mapping[str, Any]) -> dict[str, Any]:
-        ctx = readonly_context_from_env() if readonly else protected_context_from_env()
+        if context is not None:  # bounded-batch tick: re-gated from the live queue each time
+            ctx = context(lease_state)
+        else:
+            ctx = readonly_context_from_env() if readonly else protected_context_from_env()
         task = task_for_context(ctx)
         if task is None:
             return {"decision": "STOP", "reason": "protected_workflow_context_missing_or_untrusted"}
@@ -654,6 +681,10 @@ def main(argv: list[str] | None = None) -> int:
     rej.add_argument("--expected-lease-sha", required=True)
     rej.add_argument("--pr-url", required=True)
     sub.add_parser("preflight")
+    sub.add_parser("tick-gate")
+    tick = sub.add_parser("tick")
+    tick.add_argument("--max-polls", type=int, default=10)
+    tick.add_argument("--max-steps", type=int, default=8)
     prep = sub.add_parser("prepare")
     prep.add_argument("--repository", required=True)
     prep.add_argument("--issues", required=True)
@@ -673,6 +704,10 @@ def main(argv: list[str] | None = None) -> int:
         result = _readonly_main()
         print(json.dumps(result, sort_keys=True, default=str))
         return 0 if result.get("outcome") == "READ_ONLY" else 3
+    if args.action == "tick-gate":
+        result = _tick_gate_main()
+        print(json.dumps(result, sort_keys=True, default=str))
+        return 0 if result.get("outcome") in ("ACT", "NOOP") else 3
     if args.action == "prepare":
         result = _prepare_main(args)
         print(json.dumps(result, sort_keys=True, default=str))
@@ -705,11 +740,35 @@ def main(argv: list[str] | None = None) -> int:
             step_result["queue_progress_error"] = str(exc)
             raise
 
-    if args.action == "advance":
-        if protected_context_from_env() is None:
+    tick_ctx = None
+    if args.action == "tick":
+        # Re-evaluated inside the privileged job from the live queue: the gate job's
+        # output is a hint, never authority. A tick has no bootstrap or previous_pr.
+        import cursor_batch_tick
+
+        gate = cursor_batch_tick.tick_gate(doc, store.read().state)
+        tick_ctx = cursor_batch_tick.batch_context(doc, gate) if gate["act"] else None
+        args.bootstrap, args.previous_pr = False, None
+        if tick_ctx is None:
+            print(json.dumps(_out("tick", "NOOP", **gate), sort_keys=True))
+            return 0
+        os.environ["AI_ENG_OWNER_GO_ISSUE"] = str(gate["issue"])
+    tick_context = None
+    if tick_ctx is not None:
+        def tick_context(lease_state: Mapping[str, Any]) -> Any:
+            import cursor_batch_tick
+
+            live = box["doc"]
+            g = cursor_batch_tick.tick_gate(live, lease_state)
+            if g.get("act") and g.get("mode") == "dispatch":
+                os.environ["AI_ENG_OWNER_GO_ISSUE"] = str(g["issue"])
+                return cursor_batch_tick.batch_context(live, g)
+            return None
+    if args.action in ("advance", "tick"):
+        ctx = tick_ctx if args.action == "tick" else protected_context_from_env()
+        if ctx is None:
             result = _out("advance", "STOP", reason="protected_workflow_context_missing_or_untrusted")
         else:
-            ctx = protected_context_from_env()
             sequential = (doc is not None
                           and doc["spec"]["policy"]["continuation"] == "sequential")
             try:
@@ -721,7 +780,8 @@ def main(argv: list[str] | None = None) -> int:
                         max_polls=args.max_polls),
                     dispatch=_live_dispatch(gh, cursor_api, bootstrap=args.bootstrap,
                                             previous_pr=args.previous_pr,
-                                            queue_doc=lambda: box["doc"]),
+                                            queue_doc=lambda: box["doc"],
+                                            context=tick_context),
                     continuation=sequential, after_step=record)
             except LeaseError as exc:
                 # Progress could not be persisted: stop with the recoverable evidence
@@ -734,7 +794,7 @@ def main(argv: list[str] | None = None) -> int:
                         owner_authorized=owner_workflow_env_ok(operation=REJECT_OPERATION))
     # advance records progress after every step (an aggregated result would let an
     # earlier RELEASED be applied to a task dispatched later in the same run).
-    if box["doc"] is not None and args.action != "advance":
+    if box["doc"] is not None and args.action not in ("advance", "tick"):
         try:
             cursor_queue_ops.sync_progress(store, box["doc"], result,
                                            workflow_run_id=run_id_env)

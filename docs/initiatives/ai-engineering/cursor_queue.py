@@ -49,6 +49,9 @@ def private_refused(repository: str) -> bool:
 # Bounded authorization policy: part of the spec, so bound to its digest and to
 # the reviewer-gated run that authorized it; mutable progress can never widen it.
 POLICY_KEYS = {"expires_at", "max_repairs", "integration", "continuation", "risk"}
+# Optional (#230 option B): absent == "per_run", so every existing digest is unchanged.
+APPROVALS = ("per_run", "batch")
+MAX_BATCH_TTL_HOURS = 24
 INTEGRATIONS = ("owner_only", "low_risk_auto")  # low_risk_auto stays inert until activated (#231)
 CONTINUATIONS = ("single", "sequential")
 EXPIRY = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
@@ -109,7 +112,10 @@ def validate_spec(spec: Any) -> tuple[CursorTask, ...]:
                 or not 0 < spec["max_launches"] <= len(spec["tasks"])):
             raise QueueError("queue spec shape invalid")
         pol = spec["policy"]
-        if (not isinstance(pol, dict) or set(pol) != POLICY_KEYS
+        if (not isinstance(pol, dict) or set(pol) - {"approval"} != POLICY_KEYS
+                or pol.get("approval", "per_run") not in APPROVALS
+                or ("approval" in pol and pol["approval"] != "batch")  # per_run is never written
+                or (pol.get("approval") == "batch" and pol.get("continuation") != "sequential")
                 or not isinstance(pol["expires_at"], str) or not EXPIRY.fullmatch(pol["expires_at"])
                 or type(pol["max_repairs"]) is not int or not 0 <= pol["max_repairs"] <= 1
                 or pol["integration"] not in INTEGRATIONS

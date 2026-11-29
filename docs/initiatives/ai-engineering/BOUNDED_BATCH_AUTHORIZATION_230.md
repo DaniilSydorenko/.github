@@ -27,3 +27,13 @@ An environment approval covers exactly one job run. One run is bounded (`MAX_STE
 ## Owner decision requested (one line)
 
 Confirm A for the live acceptance run (queue spec to be supplied separately, public target, owner-chosen issues), or request B as a separate reviewed PR.
+
+## Option B — implementation (owner selected 2026-11-28; PR requires owner review, not active until merged and the environment exists)
+
+- **Authority:** `submit-queue` with `approval: "batch"` (needs `continuation: sequential`, `ttl_hours <= 24`) records `policy.approval` inside the digest-bound spec, written only by the reviewer-gated run. Removing or changing it changes the digest and invalidates the batch.
+- **Tick** (`ai-eng-batch-tick.yml`, schedule every 30 min + manual): job `gate` is read-only, has no environment and no secret except the read-only `GITHUB_TOKEN`; job `tick` runs only if the gate says `act`, in environment `ai-eng-batch-owner`, and re-evaluates `cursor_batch_tick.tick_gate` from the live queue before every dispatch.
+- **Trusted identity** (`trusted_tick_env`): this repository, `refs/heads/main`, this exact workflow ref, event `schedule`/`workflow_dispatch`, first attempt, tick operation. Pull-request, comment, fork, other-workflow and rerun triggers are NO-OP (tests).
+- **Bounds enforced at every tick:** batch policy, owner-reviewed authorization (`ai-eng-lease-owner` run by the owner), unexpired, control not STOPPED, head PENDING with dependencies DONE, launch limit, strict order, single lease. PAUSED lets an in-flight task finish verification but blocks any new launch; STOPPED blocks every tick.
+- **Recovery:** unchanged engine (reconcile DISPATCHING, replay ledger, BLOCKED on unrecorded outcomes); a tick after any interruption resumes from lease + queue, never re-POSTs.
+- **Concurrency limitation:** the shared group serializes runs and `cancel-in-progress` is false, so a `control-queue stop` dispatched while a tick runs waits until the tick ends (<= 25 min); GitHub keeps only the newest pending run per group. The stop is then effective before any further dispatch. No provider cancellation is claimed. Moving control writes out of the group (CAS-safe) is a separate owner decision.
+- **Not done / owner-only:** create environment `ai-eng-batch-owner` (deployment branch `main`, secrets/variables as listed in #232), approve this PR, then a batch spec for a live two-task run on real engineering issues.

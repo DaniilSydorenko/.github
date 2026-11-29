@@ -1,0 +1,133 @@
+name: AI Engineering Bounded-Batch Tick
+
+# #230 option B. OWNER REVIEW REQUIRED: do not merge before the owner approves this
+# concrete implementation and the `ai-eng-batch-owner` environment. Existing
+# `ai-eng-lease-owner` protections (ai-eng-cursor-delivery.yml) are untouched.
+#
+# A tick creates no authority. It continues only a queue whose reviewer-gated
+# `submit-queue` recorded policy.approval = "batch" (bound to the spec digest, <= 24 h,
+# sequential, finite launches/repairs). The gate job is read-only and has no environment:
+# an unauthorized or doubtful tick ends there and never reaches secrets. The privileged
+# job re-evaluates the same gate from the live queue before every dispatch.
+# Stop: `control-queue stop` (reviewer-gated, in ai-eng-cursor-delivery.yml) takes effect at the
+# next re-read; GitHub's shared concurrency group may delay that run until this job ends
+# (<= 25 min). No provider cancellation is claimed.
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    if: >-
+      github.repository == 'DaniilSydorenko/.github' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      act: ${{ steps.decide.outputs.act }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Read-only tick gate
+        id: gate
+        working-directory: docs/initiatives/ai-engineering
+        env:
+          AI_ENG_APPROVED_OPERATION: cursor-batch-tick
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 cursor_delivery_cycle.py tick-gate | tee gate.json
+      # GitHub keeps only the newest pending run per concurrency group, so a tick entering the
+      # group would displace a waiting control-queue stop/pause. Yield to any waiting delivery run.
+      - name: Yield to a pending owner control or delivery run
+        id: yield
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash docs/initiatives/ai-engineering/tick_yield.sh
+      - name: Decide
+        id: decide
+        env:
+          CLEAR: ${{ steps.yield.outputs.clear }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          ok = json.load(open("docs/initiatives/ai-engineering/gate.json")).get("act") is True
+          print("act=" + ("true" if ok and os.environ["CLEAR"] == "true" else "false"))
+          PY
+
+  tick:
+    needs: gate
+    if: needs.gate.outputs.act == 'true'
+    runs-on: ubuntu-latest
+    environment: ai-eng-batch-owner
+    timeout-minutes: 25  # < 60 min App token lifetime; bounds pause/stop latency
+    # Same group as every workflow that can start a paid agent or write the lease.
+    concurrency:
+      group: ai-eng-single-live-executor
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Race between the read-only gate and admission to the shared group: a control run queued
+      # in between is cancelled by this job's own enqueue (newest pending wins). Re-read the
+      # delivery runs (tick_yield.sh): a waiting run, or an unreconciled cancelled run, aborts this tick.
+      - name: Re-check delivery/control runs (admission race)
+        id: race
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash docs/initiatives/ai-engineering/tick_yield.sh
+      - name: Repository name
+        if: steps.race.outputs.clear == 'true'
+        id: repo
+        run: echo "name=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+      - name: Mint lease-writer GitHub App token
+        if: steps.race.outputs.clear == 'true'
+        id: lease-app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.AI_ENG_WRITER_APP_ID }}
+          private-key: ${{ secrets.AI_ENG_WRITER_APP_PRIVATE_KEY }}
+          owner: DaniilSydorenko
+          repositories: ${{ steps.repo.outputs.name }}
+          permission-contents: write
+      - name: Offline self-test
+        if: steps.race.outputs.clear == 'true'
+        working-directory: docs/initiatives/ai-engineering
+        run: python3 cursor_protected_dispatch.py --self-test
+      - name: Bounded batch tick
+        if: steps.race.outputs.clear == 'true'
+        working-directory: docs/initiatives/ai-engineering
+        env:
+          AI_ENG_APPROVED_OPERATION: cursor-batch-tick
+          AI_ENG_OWNER_GO_ISSUE: ''  # the queue head decides
+          AI_ENG_LEASE_WRITER_TOKEN: ${{ steps.lease-app.outputs.token }}
+          AI_ENG_WRITER_APP_ID: ${{ vars.AI_ENG_WRITER_APP_ID }}
+          AI_ENG_RULESET_AUDIT_TOKEN: ${{ secrets.AI_ENG_RULESET_AUDIT_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          AI_ENG_ATTEST_CURSOR_SPEND_LIMIT_SET: ${{ vars.AI_ENG_ATTEST_CURSOR_SPEND_LIMIT_SET }}
+          AI_ENG_ATTEST_NO_EXTERNAL_BILLING: ${{ vars.AI_ENG_ATTEST_NO_EXTERNAL_BILLING }}
+          AI_ENG_ATTEST_SUBAGENTS_DISABLED: ${{ vars.AI_ENG_ATTEST_SUBAGENTS_DISABLED }}
+          AI_ENG_ATTEST_SINGLE_LAUNCH_ROUTE: ${{ vars.AI_ENG_ATTEST_SINGLE_LAUNCH_ROUTE }}
+          AI_ENG_ATTEST_TARGET_BRANCH_PROTECTED: ${{ vars.AI_ENG_ATTEST_TARGET_BRANCH_PROTECTED }}
+          AI_ENG_ATTEST_CURSOR_KEY_ACCOUNT_SCOPE: ${{ vars.AI_ENG_ATTEST_CURSOR_KEY_ACCOUNT_SCOPE }}
+        run: |
+          set -euo pipefail
+          python3 cursor_delivery_cycle.py tick --max-steps 8 | tee result.json
