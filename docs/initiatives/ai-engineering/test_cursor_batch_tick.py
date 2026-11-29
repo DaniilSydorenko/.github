@@ -169,6 +169,19 @@ class TickWorkflowBoundaryTests(unittest.TestCase):
         self.assertIn('os.environ["CLEAR"] == "true"', gate)
         self.assertNotIn("AI_ENG_LEASE_WRITER_TOKEN", gate)
 
+    def test_tick_rechecks_for_the_admission_race_and_has_actions_read(self):
+        head, gate, tick = self._jobs()
+        self.assertIn("id: race", tick)
+        self.assertIn("status=cancelled&created=>=${since}", tick)
+        self.assertIn("actions: read", gate)
+        self.assertIn("actions: read", tick)
+        after = tick.split("id: race", 1)[1]
+        for step in ("Mint lease-writer", "Offline self-test", "Bounded batch tick"):
+            seg = after.split(step, 1)[1][:120]
+            self.assertIn("steps.race.outputs.clear == 'true'", seg)
+        # environment protection and secrets stay on the privileged job only
+        self.assertIn("environment: ai-eng-batch-owner", tick)
+
     def test_privileged_job_needs_the_gate_shares_the_executor_group_and_is_bounded(self):
         head, _, tick = self._jobs()
         self.assertIn("needs: gate", tick)
@@ -192,6 +205,55 @@ class TickWorkflowBoundaryTests(unittest.TestCase):
         for line in self.WF.read_text().splitlines():
             if "uses:" in line:
                 self.assertRegex(line, r"@[0-9a-f]{40}")
+
+
+class HaversineRequestTests(unittest.TestCase):
+    """The exact owner request for haversine-acceptance-001 against the real build_spec."""
+    REPO = "DaniilSydorenko/haversine-geolocation"
+    REQUEST = {"queue_id": "haversine-acceptance-001", "issues": [237, 238, 239],
+               "allowed_paths": {"237": ["spec/v2-distance.spec.ts"],
+                                 "238": ["spec/v2-nearest.spec.ts"],
+                                 "239": ["spec/v2-units.spec.ts"]},
+               "max_launches": 3, "max_repairs": 0, "ttl_hours": 24,
+               "continuation": "sequential", "integration": "low_risk_auto",
+               "approval": "batch", "accept_subagent_risk": False}
+
+    def _gh(self):
+        from test_cursor_queue_ops import FakeGH
+        r = self.REPO
+        return FakeGH({
+            f"/repos/{r}": {"default_branch": "master", "private": False},
+            f"/repos/{r}/rules/branches/master": [
+                {"type": "pull_request"},
+                {"type": "required_status_checks", "parameters": {"required_status_checks": [
+                    {"context": "Test and build"}, {"context": "Gitleaks"}]}}],
+            f"/repos/{r}/pulls": [],
+            **{f"/repos/{r}/issues/{n}": {"state": "open"} for n in (237, 238, 239)}})
+
+    def test_corrected_request_builds_a_batch_spec(self):
+        import cursor_queue as q
+        import cursor_queue_ops as ops
+        spec = ops.build_spec(self._gh(), {**self.REQUEST, "repository": self.REPO})
+        self.assertEqual(spec["policy"]["approval"], "batch")
+        self.assertEqual((spec["policy"]["continuation"], spec["policy"]["integration"],
+                          spec["policy"]["max_repairs"], spec["max_launches"]),
+                         ("sequential", "low_risk_auto", 0, 3))
+        self.assertEqual([t["issue"] for t in spec["tasks"]], [237, 238, 239])
+        self.assertIs(spec["accept_subagent_risk"], False)
+        q.validate_spec(spec)
+
+    def test_request_without_approval_batch_is_not_a_batch(self):
+        import cursor_queue_ops as ops
+        req = {k: v for k, v in self.REQUEST.items() if k != "approval"}
+        spec = ops.build_spec(self._gh(), {**req, "repository": self.REPO})
+        self.assertNotIn("approval", spec["policy"])
+
+    def test_batch_needs_sequential_and_bounded_ttl(self):
+        import cursor_queue as q
+        import cursor_queue_ops as ops
+        for bad in ({"continuation": "single"}, {"ttl_hours": 25}):
+            with self.assertRaises(q.QueueError):
+                ops.build_spec(self._gh(), {**self.REQUEST, **bad, "repository": self.REPO})
 
 
 if __name__ == "__main__":
