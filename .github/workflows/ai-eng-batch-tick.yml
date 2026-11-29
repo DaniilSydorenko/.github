@@ -107,13 +107,13 @@ jobs:
           owner: DaniilSydorenko
           repositories: ${{ steps.repo.outputs.name }}
           permission-contents: write
-      - name: Mint short-lived Haversine merge App token
+      - name: Mint short-lived target-repository merge token (reused engineering App)
         if: steps.race.outputs.clear == 'true'
         id: merge-app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
-          app-id: ${{ vars.AI_ENG_MERGE_APP_ID }}
-          private-key: ${{ secrets.AI_ENG_MERGE_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.AI_ENG_WRITER_APP_ID }}
+          private-key: ${{ secrets.AI_ENG_WRITER_APP_PRIVATE_KEY }}
           owner: DaniilSydorenko
           repositories: haversine-geolocation
           permission-contents: write
@@ -131,7 +131,7 @@ jobs:
           AI_ENG_LEASE_WRITER_TOKEN: ${{ steps.lease-app.outputs.token }}
           AI_ENG_WRITER_APP_ID: ${{ vars.AI_ENG_WRITER_APP_ID }}
           AI_ENG_TARGET_MERGE_TOKEN: ${{ steps.merge-app.outputs.token }}
-          AI_ENG_TARGET_MERGE_ACTOR: ${{ vars.AI_ENG_MERGE_APP_SLUG }}[bot]
+          AI_ENG_TARGET_MERGE_ACTOR: ${{ vars.AI_ENG_WRITER_APP_SLUG }}[bot]
           AI_ENG_RULESET_AUDIT_TOKEN: ${{ secrets.AI_ENG_RULESET_AUDIT_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
