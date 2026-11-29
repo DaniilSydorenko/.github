@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
-AUTO_INTEGRATION_ACTIVE = False
+AUTO_INTEGRATION_ACTIVE = True
 MAX_CHANGED_FILES = 12
 
 # Always owner: authentication/authorization, credentials, payments, migrations,

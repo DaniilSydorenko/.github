@@ -205,7 +205,7 @@ class TickWorkflowBoundaryTests(unittest.TestCase):
         self.assertNotIn("inputs.", head + gate + tick)
         self.assertNotIn("github.event.", gate + tick)  # no attacker-controlled event text
         self.assertNotIn("pull_request", on)
-        self.assertEqual(self.WF.read_text().count("uses: actions/"), 3)  # pinned by SHA below
+        self.assertEqual(self.WF.read_text().count("uses: actions/"), 4)  # pinned by SHA below
         for line in self.WF.read_text().splitlines():
             if "uses:" in line:
                 self.assertRegex(line, r"@[0-9a-f]{40}")

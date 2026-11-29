@@ -24,11 +24,12 @@ def decide(policy=AUTO, control="ACTIVE", expired=False, v=None, allowed=ALLOWED
 
 
 class IntegrationTests(unittest.TestCase):
-    def test_policy_is_inert_even_when_every_gate_passes(self):
-        self.assertFalse(pol.AUTO_INTEGRATION_ACTIVE)
+    def test_activation_flag_is_on_and_gates_still_apply(self):
+        self.assertIs(pol.AUTO_INTEGRATION_ACTIVE, True)
         d = decide()
         self.assertEqual(d["decision"], "AUTO_MERGE_ELIGIBLE")
-        self.assertIs(d["may_merge"], False)
+        self.assertIs(d["may_merge"], True)
+        self.assertIs(decide(policy={**AUTO, "integration": "owner_only"})["may_merge"], False)
 
     def test_activation_switch_is_the_only_difference(self):
         old = pol.AUTO_INTEGRATION_ACTIVE
