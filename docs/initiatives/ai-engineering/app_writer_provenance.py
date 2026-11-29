@@ -50,7 +50,8 @@ def verify(app: object, scoped_repositories: object, *,
         return answer("STOP", "app_owner_unverified")
     perms = app.get("permissions")
     if (not isinstance(perms, dict) or perms.get("contents") != "write"
-            or set(perms) - {"contents", "metadata"}):
+            or set(perms) - {"contents", "metadata", "pull_requests"}
+            or perms.get("pull_requests", "write") != "write"):
         return answer("STOP", "app_has_missing_or_excessive_repository_permissions")
     if (not isinstance(scoped_repositories, dict)
             or type(scoped_repositories.get("total_count")) is not int
