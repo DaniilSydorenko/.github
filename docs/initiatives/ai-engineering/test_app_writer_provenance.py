@@ -71,26 +71,11 @@ class AppWriterTests(unittest.TestCase):
             })["status"], "STOP")
 
     def test_extra_app_permissions_stop(self):
-        for name in ("workflows", "issues"):
+        for name in ("administration", "workflows", "issues", "pull_requests"):
             with self.subTest(permission=name):
                 self.assertEqual(self.check(app={
                     **APP, "permissions": {**APP["permissions"], name: "write"},
                 })["status"], "STOP")
-
-    def test_reused_app_may_also_hold_pull_requests_write_only(self):
-        # Owner-approved reuse as the target merge App (#231): tokens are minted per repository.
-        perms = {**APP["permissions"], "pull_requests": "write"}
-        self.assertEqual(self.check(app={**APP, "permissions": perms})["status"],
-                         "CREDENTIAL_PATH_OBSERVED")
-        self.assertEqual(self.check(app={**APP, "permissions": {**perms, "pull_requests": "read"}})["status"], "STOP")
-
-    def test_administration_read_is_accepted_but_never_write(self):
-        # The owner's App carries administration:read; no workflow mints or needs it.
-        perms = {**APP["permissions"], "pull_requests": "write", "administration": "read"}
-        self.assertEqual(self.check(app={**APP, "permissions": perms})["status"],
-                         "CREDENTIAL_PATH_OBSERVED")
-        for level in ("write", "admin", None):
-            self.assertEqual(self.check(app={**APP, "permissions": {**perms, "administration": level}})["status"], "STOP")
 
     def test_multi_repo_token_stops(self):
         scope = {"total_count": 2, "repositories": [
