@@ -271,6 +271,34 @@ class CursorProtectedDispatchTests(TestCase):
         self.assertEqual(result["reason"], "request_already_consumed")
         self.assertFalse(result["cursor_post_attempted"])
 
+    def test_consumed_request_recovery_requires_live_exact_prepost_proof(self) -> None:
+        from github_ref_lease import Controller, GitHubRefStore, Snapshot
+        rid = request_id_for_dispatch()
+        consumed = {**self.idle, "consumed_request_hashes": [fingerprint(rid)]}
+        store = GitHubRefStore("DaniilSydorenko/.github", "fake")
+        controller = Controller(store)
+        snapshot = Snapshot("a" * 40, "b" * 40, consumed)
+        with patch.object(store, "read", return_value=snapshot), \\
+                patch.object(store, "proves_cancelled_reservation", return_value=True) as proof, \\
+                patch.object(cursor_protected_dispatch, "launch_single_approved_issue",
+                             return_value={"state": "STOP", "reason": "test_only"}):
+            result = self._run(lease_state_reader=lambda: consumed,
+                               controller=controller)
+        self.assertNotEqual(result.get("reason"), "request_already_consumed")
+        proof.assert_called_once_with(snapshot, rid,
+            "https://github.com/DaniilSydorenko/haversine-geolocation/issues/220")
+        with patch.object(store, "read", return_value=snapshot), \\
+                patch.object(store, "proves_cancelled_reservation", return_value=False):
+            blocked = self._run(lease_state_reader=lambda: consumed,
+                                controller=controller)
+        self.assertEqual(blocked["reason"], "request_already_consumed")
+        changed = {**consumed, "revision": 99}
+        with patch.object(store, "read", return_value=snapshot), \\
+                patch.object(store, "proves_cancelled_reservation", return_value=True):
+            blocked = self._run(lease_state_reader=lambda: changed,
+                                controller=controller)
+        self.assertEqual(blocked["reason"], "request_already_consumed")
+
     def test_no_cursor_key_means_missing_evidence_and_empty_permit(self) -> None:
         calls, spy = self._spy_launch()
         with spy:
