@@ -19,6 +19,8 @@
     "bound_head": "b1129ee0b2a97cd11d9a803178591f49424e006a",
     "bound_pr": 250,
     "request_id": "seq-6260b702c072e0c89b86ed433c5fe2e5",
+    "verified_head": "b1129ee0b2a97cd11d9a803178591f49424e006a",
+    "verified_merge_sha": "207a96560a1f39fea2e3abc2bf733967a4cec136",
     "workflow_run_id": "47567787377"
    },
    "state": "RUNNING"
@@ -32,7 +34,7 @@
    "state": "PENDING"
   }
  },
- "revision": 14,
+ "revision": 15,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
