@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -42,6 +42,16 @@ def _gate_ok(permit: dict[str, Any], key: str) -> bool:
             and permit.get("queue_task") == (permit.get("repository"), permit.get("issue_number")))
 
 
+# Why the most recent audit refused (diagnostics only; never part of a decision).
+_AUDIT_REFUSAL: dict[str, str] = {}
+
+
+def _audit(controller: Controller) -> tuple[bool, str | None]:
+    _AUDIT_REFUSAL.clear()
+    ok = _trusted_lease_ref_audit(controller)
+    return ok, None if ok else _AUDIT_REFUSAL.get("reason")
+
+
 def _trusted_lease_ref_audit(controller: Controller) -> bool:
     """Never accept permit flags as proof of immutable, exclusive ref custody.
 
@@ -55,23 +65,29 @@ def _trusted_lease_ref_audit(controller: Controller) -> bool:
     This is one necessary condition, NOT total proof of account exclusivity or
     financial safety.
     """
+    def refused(reason: str) -> bool:
+        _AUDIT_REFUSAL["reason"] = reason  # our literals / audit enum, never a response
+        return False
+
     store = controller.store
     if (not isinstance(store, GitHubRefStore)
             or store.api != "https://api.github.com/repos/" + LEASE_REPO
             or store.ref != LEASE_REF):
-        return False
+        return refused("lease_store_identity_mismatch")
     raw_app_id = os.getenv("AI_ENG_WRITER_APP_ID", "")
     audit_token = os.getenv("AI_ENG_RULESET_AUDIT_TOKEN", "")
     if not (raw_app_id.isdecimal() and len(raw_app_id) <= 15 and int(raw_app_id) > 0
             and audit_token):
-        return False
+        return refused("writer_app_id_or_audit_token_missing")
     try:
         result = public_readonly_probe(RulesetReader(audit_token), int(raw_app_id))
-    except (LeaseError, ValueError, TypeError, KeyError, OSError):
-        return False
-    return (result.get("status") == "CANDIDATE"
+    except (LeaseError, ValueError, TypeError, KeyError, OSError) as exc:
+        return refused("ruleset_audit_error_" + type(exc).__name__)
+    if (result.get("status") == "CANDIDATE"
             and result.get("reason")
-            == "ruleset_shape_passed_live_bypass_and_cas_proofs_still_required")
+            == "ruleset_shape_passed_live_bypass_and_cas_proofs_still_required"):
+        return True
+    return refused(str(result.get("reason")))
 
 
 class LaunchUncertain(RuntimeError):
@@ -149,39 +165,64 @@ def _result(state: str, reason: str, **fields: Any) -> dict[str, Any]:
             "automatic_merge": False, **fields}
 
 
+def _inventory_facts(inventory: dict[str, Any]) -> dict[str, Any]:
+    """Which subcondition of a provider scan failed (see global_run_preflight)."""
+    return {"inventory_status": inventory.get("status"),
+            "inventory_reason": inventory.get("reason"),
+            "inventory_detail": inventory.get("detail"),
+            "inventory_phase": inventory.get("phase"),
+            "agents_checked": inventory.get("agents_checked",
+                                            inventory.get("observed_agents"))}
+
+
 def _start_one_locked(*, request_id: str, target_url: str,
                       proposal: dict[str, Any], permit: dict[str, Any],
                       controller: Controller, cursor_reader: Any,
-                      cursor_create: Any, success_reason: str) -> dict[str, Any]:
-    """One shared protected admission/POST transaction for PR and Issue origins."""
-    if not _trusted_lease_ref_audit(controller):
-        return _result("STOP", "lease_ref_exclusive_protection_unverified")
+                      cursor_create: Any, success_reason: str,
+                      final_gate: Callable[[], str | None] | None = None) -> dict[str, Any]:
+    """One shared protected admission/POST transaction for PR and Issue origins.
+
+    ``final_gate`` re-reads the owner authorization after the (minutes long)
+    post-reservation scan: a non-None reason cancels the reservation, no POST.
+    """
+    audit_ok, audit_reason = _audit(controller)
+    if not audit_ok:
+        return _result("STOP", "lease_ref_exclusive_protection_unverified",
+                       ref_audit_ok=False, ref_audit_reason=audit_reason)
     inv = global_run_preflight(
         cursor_reader, global_account_scope_verified=permit["verified_account_scope"]
     )
     if inv.get("status") != "CLEAR":
         return _result("BUSY" if inv.get("status") == "BUSY" else "STOP",
-                       "cursor_global_inventory_not_clear")
+                       "cursor_global_inventory_not_clear", **_inventory_facts(inv))
     try:
         acquired = controller.acquire(request_id, target_url, recover_pre_post=True)
-    except LeaseError:
-        return _result("STOP", "global_lease_unavailable")
+    except LeaseError as exc:
+        return _result("STOP", "global_lease_unavailable", lease_error=str(exc))
     if acquired != "ACQUIRED":
         return _result("BUSY", "lease_" + acquired.lower())
     try:
         inv_again = global_run_preflight(
             cursor_reader, global_account_scope_verified=permit["verified_account_scope"]
         )
-        audit_again = _trusted_lease_ref_audit(controller)
-        if inv_again.get("status") != "CLEAR" or not audit_again:
+        audit_again, audit_reason = _audit(controller)
+        blocked = None
+        if inv_again.get("status") == "BUSY":
+            blocked = "provider_busy_after_reservation"
+        elif inv_again.get("status") != "CLEAR":
+            blocked = "provider_inventory_unverified_after_reservation"
+        elif not audit_again:
+            blocked = "lease_ref_audit_failed_after_reservation"
+        elif final_gate is not None:
+            blocked = final_gate()
+        if blocked is not None:
             controller.transition(request_id, "RESERVED", "IDLE")
-            return _result("STOP", "provider_or_ref_changed_after_lease",
-                           inventory_status=inv_again.get("status"),
-                           inventory_reason=inv_again.get("reason"),
-                           ref_audit_ok=audit_again)
+            return _result("STOP", blocked, reservation_cancelled_before_post=True,
+                           ref_audit_ok=audit_again, ref_audit_reason=audit_reason,
+                           **_inventory_facts(inv_again))
         controller.transition(request_id, "RESERVED", "DISPATCHING")
-    except LeaseError:
-        return _result("STOP_LOCK_HELD", "lease_transition_unknown")
+    except LeaseError as exc:
+        return _result("STOP_LOCK_HELD", "lease_transition_unknown", lease_error=str(exc))
     # Never retry an ambiguous create, even if transport claims idempotence.
     try:
         created = cursor_create.create(proposal["payload"])
@@ -270,7 +311,9 @@ def launch_single_approved_pr(*, request_id: str, bundle: dict[str, Any],
 
 def launch_single_approved_issue(*, request_id: str, bundle: dict[str, Any],
                                  permit: dict[str, Any], controller: Controller,
-                                 cursor_reader: Any, cursor_create: Any) -> dict[str, Any]:
+                                 cursor_reader: Any, cursor_create: Any,
+                                 final_gate: Callable[[], str | None] | None = None
+                                 ) -> dict[str, Any]:
     """One next-Issue run, using the SAME global lease and Cursor gateway.
 
     Requires BOTH accepted one-Issue preview and a separately attested accepted
@@ -301,7 +344,11 @@ def launch_single_approved_issue(*, request_id: str, bundle: dict[str, Any],
             or preview.get("execution_authorized") is not False
             or handoff.get("action") != "READY_FOR_OWNER_DISPATCH"
             or handoff.get("cursor_launch_authorized") is not False):
-        return _result("STOP", "next_issue_preview_or_handoff_unverified")
+        return _result("STOP", "next_issue_preview_or_handoff_unverified",
+                       preview_decision=preview.get("decision"),
+                       preview_reason=preview.get("reason"),
+                       handoff_action=handoff.get("action"),
+                       handoff_reason=handoff.get("reason"))
     data = bundle["preview"]["semantic"]
     repo = data["repository"]
     issue_number = data["issue_number"]
@@ -339,5 +386,5 @@ def launch_single_approved_issue(*, request_id: str, bundle: dict[str, Any],
         request_id=request_id, target_url=url,
         proposal=proposal, permit=permit, controller=controller,
         cursor_reader=cursor_reader, cursor_create=cursor_create,
-        success_reason="single_new_issue_run_created",
+        success_reason="single_new_issue_run_created", final_gate=final_gate,
     )

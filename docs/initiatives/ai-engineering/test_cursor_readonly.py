@@ -124,23 +124,49 @@ class CursorInventoryTests(unittest.TestCase):
         self.assertFalse(d["can_launch"])
 
     @patch("cursor_readonly.time.sleep", lambda _s: None)
-    def test_get_retries_once_on_transport_error_never_on_http_error(self):
+    def test_get_retries_only_transient_answers_and_is_bounded(self):
+        from http.client import IncompleteRead
         from urllib.error import HTTPError, URLError
         reader = LiveCursorReadOnly("k")
-        ok = MagicMock()
-        ok.__enter__.return_value = io.BytesIO(b'{"items": []}')
-        with patch("cursor_readonly.urlopen", side_effect=[TimeoutError(), ok]) as u:
-            self.assertEqual(reader.get_json("/v1/agents"), {"items": []})
-            self.assertEqual(u.call_count, 2)
-        with patch("cursor_readonly.urlopen", side_effect=[URLError("x"), TimeoutError()]) as u:
+
+        def ok():
+            response = MagicMock()
+            response.__enter__.return_value = io.BytesIO(b'{"items": []}')
+            return response
+
+        for transient in (TimeoutError(), IncompleteRead(b""),
+                          HTTPError("u", 429, "m", {}, None),
+                          HTTPError("u", 503, "m", {}, None)):
+            with self.subTest(transient=transient), \
+                    patch("cursor_readonly.urlopen", side_effect=[transient, ok()]) as u:
+                self.assertEqual(reader.get_json("/v1/agents"), {"items": []})
+                self.assertEqual(u.call_count, 2)
+        with patch("cursor_readonly.urlopen",
+                   side_effect=[URLError("x"), TimeoutError()] * 2) as u:
             with self.assertRaisesRegex(CursorReadError, r"\(TimeoutError\)"):
                 reader.get_json("/v1/agents")
-            self.assertEqual(u.call_count, 2)
+            self.assertEqual(u.call_count, 4)
         with patch("cursor_readonly.urlopen",
-                   side_effect=HTTPError("u", 429, "m", {}, None)) as u:
+                   side_effect=[HTTPError("u", 429, "m", {}, None)] * 4) as u:
             with self.assertRaises(CursorReadError) as ctx:
                 reader.get_json("/v1/agents")
-            self.assertEqual((ctx.exception.status, u.call_count), (429, 1))
+            self.assertEqual((ctx.exception.status, u.call_count), (429, 4))
+        for definitive in (401, 403, 404, 409):
+            with self.subTest(definitive=definitive), patch(
+                    "cursor_readonly.urlopen",
+                    side_effect=HTTPError("u", definitive, "m", {}, None)) as u:
+                with self.assertRaises(CursorReadError) as ctx:
+                    reader.get_json("/v1/agents")
+                self.assertEqual((ctx.exception.status, u.call_count), (definitive, 1))
+
+    def test_retry_delay_honours_retry_after_up_to_a_cap(self):
+        from urllib.error import HTTPError
+        from cursor_readonly import _retry_delay
+        exc = lambda value: HTTPError("u", 429, "m", {"Retry-After": value}, None)
+        self.assertEqual(_retry_delay(1, exc("12")), 12.0)
+        self.assertEqual(_retry_delay(1, exc("3600")), 30.0)
+        self.assertEqual(_retry_delay(2, exc("soon")), 3.0)
+        self.assertEqual(_retry_delay(3, TimeoutError()), 8.0)
 
     def test_stop_detail_reports_failing_phase(self):
         api = MagicMock()

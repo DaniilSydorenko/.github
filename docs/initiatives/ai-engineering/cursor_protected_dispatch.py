@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from control_plane import control_repo
+import cursor_queue
+import cursor_queue_ops
 from cursor_pr_payload import PayloadError, single_issue_payload
 from cursor_readonly import (
     CursorReadError, api_key_info_ok, from_environment, global_run_preflight, model_ids,
@@ -277,6 +279,36 @@ def build_trusted_permit(
     return permit, missing
 
 
+# Launch diagnostics forwarded into the workflow log. Allowlisted: our own reason
+# literals, enums and counts only, never a provider body or credential.
+LAUNCH_DIAGNOSTICS = (
+    "inventory_status", "inventory_reason", "inventory_detail", "inventory_phase",
+    "agents_checked", "ref_audit_ok", "ref_audit_reason", "lease_error",
+    "reservation_cancelled_before_post", "preview_decision", "preview_reason",
+    "handoff_action", "handoff_reason",
+)
+
+
+def _final_authorization_gate(controller: Any, task: CursorTask,
+                              binding: Mapping[str, Any] | None
+                              ) -> Callable[[], str | None] | None:
+    """Fresh queue read right before DISPATCHING: expiry, pause, stop, spec change."""
+    if binding is None or controller is None:
+        return None
+
+    def gate() -> str | None:
+        try:
+            store = controller.store
+            doc = cursor_queue.load(store, store.read())
+            if doc is None or doc["spec_digest"] != binding.get("spec_digest"):
+                return "queue_changed_after_reservation"
+            return cursor_queue_ops.dispatch_gate(doc, task)
+        except (ValueError, TypeError, KeyError, OSError, LeaseError):
+            return "queue_unreadable_after_reservation"
+
+    return gate
+
+
 def summarize_launch_attempt(
     launch: dict[str, Any], *, proposal: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -306,6 +338,9 @@ def summarize_launch_attempt(
         }
     return _stop(
         "managed_launch_" + str(launch.get("reason") or "stopped"),
+        **{k: launch[k] for k in LAUNCH_DIAGNOSTICS if launch.get(k) is not None},
+        # After a POST attempt the provider outcome is unknown until reconciled.
+        provider_outcome_known=state != "STOP_LOCK_HELD",
         managed_launch_state=state,
         managed_launch_reason=launch.get("reason"),
         # STOP_LOCK_HELD means a POST may have happened: never report "no POST".
@@ -313,7 +348,17 @@ def summarize_launch_attempt(
     )
 
 
-def run_gates_only(
+def run_gates_only(ctx: ProtectedCursorContext, **kwargs: Any) -> dict[str, Any]:
+    """See _run_gates_only. Every outcome names the task that was actually selected."""
+    result = _run_gates_only(ctx, **kwargs)
+    task = task_for_context(ctx)
+    if task is not None:
+        result["issue"] = task.issue
+        result.setdefault("repository", task.repository)
+    return result
+
+
+def _run_gates_only(
     ctx: ProtectedCursorContext,
     *,
     issue_preflight: Callable[[], dict[str, Any]],
@@ -412,7 +457,9 @@ def run_gates_only(
         if bundle.get("decision") == "STOP":
             return _stop("launch_bundle_" + str(bundle.get("reason")), request_id=rid,
                          issue=task.issue, bundle_detail=bundle.get("detail"))
+    final_gate = _final_authorization_gate(controller, task, queue_binding)
     launch = launch_single_approved_issue(
+        **({} if final_gate is None else {"final_gate": final_gate}),
         request_id=rid,
         bundle=bundle,
         permit=permit if not missing else {},
