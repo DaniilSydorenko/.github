@@ -187,3 +187,7 @@ Audit limitations: original provider/ref failure not proven; provider scans grow
 ### Integration checkpoint
 
 #264 merged at `2636b01c9a2f41bbf064db23fe92f77cbbc80727` after corrected offline CI. #265 merged at `f38603bd0951e32e689896e3046162b7b4864113` after green PR CI; combined main source verified to retain replay proof, final authorization gate and diagnostics. Combined main CI and live acceptance remain pending. Queue revision 7 unchanged, #237/#238 DONE, #239 PENDING. #266 remains under independent security review.
+
+## Final stabilization integration — 2026-12-05
+
+#266 merged at `5bcdc79909074b5513ea5970530a5a30df873891`, reviewed head `3cfeea9b2d3d4ab66af7db9e5ba0773fcfc2b003`; three PR workflows green. Author reports 873 tests, one skipped, and shadow replay of #239 with simulated POST/merge. Coordinator inspected replay and head pinning changes; no full independent security sign-off. Scan deadline 360 seconds is cooperative, not a hard wall-clock guarantee. Original #239 stop cause unknown. Lease IDLE r62, queue r7, 2/3 DONE before merge. Next: owner manual bounded tick within existing expiry, verify live #239, then separately authorize Batch B (#243–245); Batch C (#246–248) reserve only. No new paid authorization or protected state mutation. Live acceptance pending. Expiry handling for in-flight work and final summary omission remain follow-up items.
