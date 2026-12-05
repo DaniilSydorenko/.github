@@ -15,8 +15,11 @@
  },
  "progress": {
   "237": {
-   "evidence": {},
-   "state": "PENDING"
+   "evidence": {
+    "request_id": "seq-485c86fa701988c4a7457d42387ca6d8",
+    "workflow_run_id": "47460365324"
+   },
+   "state": "RUNNING"
   },
   "238": {
    "evidence": {},
@@ -27,7 +30,7 @@
    "state": "PENDING"
   }
  },
- "revision": 3,
+ "revision": 4,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
