@@ -1094,5 +1094,27 @@ class IntegrationReportTests(unittest.TestCase):
                          "repair_budget_exhausted")
 
 
+
+class BatchPreviousMergeTests(unittest.TestCase):
+    def test_exact_done_evidence_and_actor_required(self):
+        from cursor_bundle_builder import previous_merge_evidence
+        actor = "merge-app[bot]"
+        done = {"pr_number": 301, "exact_head": HEAD, "merge_sha": MERGE}
+        for merger, evidence, trusted, expected in (
+            (actor, done, actor, "granted"),
+            (OWNER, done, None, "granted"),
+            ("other[bot]", done, actor, "missing"),
+            (actor, None, actor, "missing"),
+            (actor, done, None, "missing"),
+        ):
+            with self.subTest(merger=merger, evidence=evidence, trusted=trusted):
+                gh = FakeGH(gh_routes(pr=pr_body(state="closed", merged=True, merged_by=merger)))
+                out = previous_merge_evidence(gh, TASK, 301, done=evidence, trusted_actor=trusted)
+                self.assertEqual(out["owner_merge_permission"], expected)
+        for key in ("exact_head", "merge_sha", "pr_number"):
+            gh = FakeGH(gh_routes(pr=pr_body(state="closed", merged=True, merged_by=actor)))
+            out = previous_merge_evidence(gh, TASK, 301, done={**done, key: None}, trusted_actor=actor)
+            self.assertEqual(out["reason"], "previous_queue_merge_identity_mismatch")
+
 if __name__ == "__main__":
     unittest.main()
