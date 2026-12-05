@@ -10,6 +10,7 @@ import json
 import os
 import re
 import time
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -26,6 +27,26 @@ class CursorReadError(RuntimeError):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status  # HTTP status when the provider answered, else None
+
+
+# One dispatch reads one run per idle agent (hundreds of GETs, three scans), so a
+# single throttled or dropped request would otherwise abort the whole scan (and,
+# after the reservation, cancel it: run 47543355525). Only these statuses mean
+# "ask again"; every other HTTP answer is definitive.
+TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+GET_ATTEMPTS = 4
+BACKOFF_S = (1.0, 3.0, 8.0)
+MAX_RETRY_AFTER_S = 30.0
+
+
+def _retry_delay(attempt: int, exc: object) -> float:
+    """Bounded backoff; a numeric Retry-After may lengthen it, up to a cap."""
+    delay = BACKOFF_S[min(attempt, len(BACKOFF_S)) - 1]
+    headers = getattr(exc, "headers", None)
+    raw = headers.get("Retry-After") if headers is not None else None
+    if isinstance(raw, str) and raw.isdigit():
+        delay = max(delay, min(float(raw), MAX_RETRY_AFTER_S))
+    return delay
 
 
 class LiveCursorReadOnly:
@@ -45,21 +66,23 @@ class LiveCursorReadOnly:
                       headers={"Authorization": "Bearer " + self._key,
                                "Accept": "application/json"},
                       method="GET")
-        # GET is read-only, so one retry after a transport failure is safe.
-        # HTTP errors are definitive answers and are never retried.
-        for attempt in (1, 2):
+        # GET is read-only, so a bounded retry of a transient answer is safe.
+        for attempt in range(1, GET_ATTEMPTS + 1):
             try:
                 with urlopen(req, timeout=20) as response:
                     obj = json.load(response)
                 break
             except HTTPError as exc:
-                raise CursorReadError(f"Cursor HTTP {exc.code} (body withheld)",
-                                      status=exc.code) from None
-            except (URLError, TimeoutError, OSError, ValueError, UnicodeError) as exc:
-                if attempt == 2:
+                if exc.code not in TRANSIENT_STATUS or attempt == GET_ATTEMPTS:
+                    raise CursorReadError(f"Cursor HTTP {exc.code} (body withheld)",
+                                          status=exc.code) from None
+                time.sleep(_retry_delay(attempt, exc))
+            except (URLError, TimeoutError, OSError, HTTPException, ValueError,
+                    UnicodeError) as exc:
+                if attempt == GET_ATTEMPTS:
                     raise CursorReadError("Cursor transport/response unknown ("
                                           + type(exc).__name__ + ")") from None
-                time.sleep(1.0)  # let a dropped keep-alive / throttled connection recover
+                time.sleep(_retry_delay(attempt, exc))  # dropped keep-alive / throttling
         if not isinstance(obj, dict):
             raise CursorReadError("Cursor payload not an object")
         return obj
