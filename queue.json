@@ -16,10 +16,12 @@
  "progress": {
   "237": {
    "evidence": {
-    "request_id": "seq-485c86fa701988c4a7457d42387ca6d8",
+    "exact_head": "a9deb6a9e3df18943cbeb3ada9e9217f3d6a4c63",
+    "merge_sha": "1dbba5f292801f0e3f9f4fca688aeec71f0b46ee",
+    "pr_number": 241,
     "workflow_run_id": "47460365324"
    },
-   "state": "RUNNING"
+   "state": "DONE"
   },
   "238": {
    "evidence": {},
@@ -30,7 +32,7 @@
    "state": "PENDING"
   }
  },
- "revision": 4,
+ "revision": 5,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
