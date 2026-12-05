@@ -5,6 +5,18 @@ Current objective: accept one managed Cursor task end to end (Haversine #220 →
 
 ## Operational completion checklist
 
+## 2026-12-05 — Engine-first operational acceptance (current)
+
+Owner priority: finish and prove the engine before UI work. No new architecture or parallel executors. The original five-issue LADVERO acceptance remains the production milestone.
+
+- Haversine queue `haversine-acceptance-001`: #237 and #238 DONE, PRs #241 and #242 merged by the dedicated Merge App. #261 fixed sequential handoff and was live-proven by run 47543355525.
+- #239 PENDING: run 47543355525 stopped before provider POST with `provider_or_ref_changed_after_lease`. Lease IDLE r62; request fingerprint already consumed. Do not retry blindly or remove replay history. Fix pre-POST reservation recovery with regression coverage and reconcile the existing request safely.
+- Next: prove #239, verify queue completion and lease/replay evidence, then private control-plane cutover and bounded LADVERO acceptance. Verify scheduled execution separately; manual ticks do not prove cron.
+- UI (#233) deferred until engine acceptance. Keep existing controls; no additional provider, database or orchestration architecture.
+- Owner actions: only concrete credential/cutover decisions and new bounded paid authorization. Engineering: code, tests, CI, evidence and documentation. No claim of production readiness until live acceptance.
+
+### Historical checklist (2026-11-28)
+
 The canonical status, kept in sync with GitHub. The [owner-approved roadmap](https://github.com/DaniilSydorenko/.github/issues/207#issuecomment-7231706196) is frozen. Operating mode: **Maximum Safe Throughput** (see `AGENTS.md`). Status legend: implemented / offline-tested / merged / live-verified / blocked / deferred.
 
 | Phase | Issue | Status (2026-11-28) | Next action |

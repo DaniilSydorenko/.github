@@ -1,12 +1,22 @@
 # AI Engineering Ecosystem — Nine-Phase Roadmap v2
 
 **Status:** OWNER RESEARCH INITIATIVE / NON-ENFORCING / PILOTS 01–03 ACCEPTED / EXECUTION READINESS UNPROVEN  
-**As of:** 2026-11-28. Operational completion in progress; the canonical status table is [DELIVERY_PLAN_164.md § Operational completion checklist](DELIVERY_PLAN_164.md#operational-completion-checklist). Everything below the first dated section is **history**. Earlier dated sections below are preserved history.  
+**As of:** 2026-12-05. Operational completion in progress; the canonical status table is [DELIVERY_PLAN_164.md § Operational completion checklist](DELIVERY_PLAN_164.md#operational-completion-checklist). Everything below the first dated section is **history**. Earlier dated sections below are preserved history.  
 **Owner:** Daniil (personal engineering initiative; not GitHub HQ or a scheduled Autopilot worker)  
 **Canonical strategy for this initiative only:** this file. Product, GitHub HQ, Control Plane, and worker roadmaps keep their own authorities.  
 **Related:** [Operating Rules](OPERATING_RULES.md) · [Budget & Measurement](BUDGET_AND_MEASUREMENT.md)
 
-## 2026-11-28 — Operational completion started (current)
+## 2026-12-05 — Engine-first operational acceptance (current)
+
+Owner priority: finish and prove the engine before UI work. No new architecture or parallel executors. The original five-issue LADVERO acceptance remains the production milestone.
+
+- Haversine queue `haversine-acceptance-001`: #237 and #238 DONE, PRs #241 and #242 merged by the dedicated Merge App. #261 fixed sequential handoff and was live-proven by run 47543355525.
+- #239 PENDING: run 47543355525 stopped before provider POST with `provider_or_ref_changed_after_lease`. Lease IDLE r62; request fingerprint already consumed. Do not retry blindly or remove replay history. Fix pre-POST reservation recovery with regression coverage and reconcile the existing request safely.
+- Next: prove #239, verify queue completion and lease/replay evidence, then private control-plane cutover and bounded LADVERO acceptance. Verify scheduled execution separately; manual ticks do not prove cron.
+- UI (#233) deferred until engine acceptance. Keep existing controls; no additional provider, database or orchestration architecture.
+- Owner actions: only concrete credential/cutover decisions and new bounded paid authorization. Engineering: code, tests, CI, evidence and documentation. No claim of production readiness until live acceptance.
+
+## 2026-11-28 — Operational completion started (historical)
 
 - **Frozen phases** (owner-approved roadmap): queue #226 → preparation #229 → autonomous execution #230 → merge and repair #231 → multi-repo, private control plane and latency #232 (+ #120) → control contract and UI #233 → final five-issue acceptance #234.
 - **Queue (#226):** core merged (#227). Wiring (#228) is green and waiting for the owner merge.
