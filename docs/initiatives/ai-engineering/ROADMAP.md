@@ -358,3 +358,11 @@ The following is a **decision procedure**, not a new fleet service, central queu
 - Public-safe descriptions only; no private customer/work data, credentials, billing exports or raw usage/account identifiers in this public repository.
 
 **Change discipline:** Update this initiative file only on a meaningful acceptance or owner decision, in a small reviewed PR. This v2 revision is a strategy proposal until accepted on HQ main; it cannot update any domain roadmap. No hourly polling, PR-count reports, percentage churn or self-generating governance tasks.
+
+## 2026-12-05 — Independent stabilization audit and integration plan
+
+Claude Code reported F1–F12 (four P0, eight P1); see PRs #265 and #266. These are proposed fixes, not live acceptance evidence. #264 failed on test syntax; coordinating engineer corrected it in 7c5ee074, CI pending. #239 remains PENDING; authorization expires 2026-12-06T00:50:47Z. Do not mutate queue or replay history to unblock it.
+
+Integration order: review and green #264, review #265 and verify combined main CI, then manually tick the existing authorized queue. Review #266 separately before production acceptance; in particular prove recovery history, singleton ownership, original bound exact-head evidence during post-merge reconciliation, and bounded time/retry behavior. No additional paid launches outside authorization. Haversine 3/3 and five-task LADVERO live acceptance remain mandatory; UI deferred.
+
+Audit limitations: original provider/ref failure not proven; provider scans grow with unarchived agents; ambiguous DISPATCHING without agent remains fail-closed; startingRef omission can HOLD; cron cadence not proven; pending-CI wait lacks dedicated test. Combined offline incident replay reported passing by Claude, not independently reproduced by coordinator. #265 adds GET-only retry, diagnostics and final authorization check. #266 adds crash recovery and structured summaries. Neither is yet integrated at this checkpoint.
