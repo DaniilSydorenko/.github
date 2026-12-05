@@ -42,6 +42,7 @@ RULES = (
     ("COMPLETED", r"queue_complete"),
     ("OWNER_ACTION_REQUIRED",
      r"OWNER_ACTION|BLOCKED|INTEGRATION_READY|already_consumed|queue_stopped|launch_limit|"
+     r"owner_authorization_refused|"
      r"finance_or_scope_proof|activation_not_enabled|not_batch_authorized|"
      r"queue_head_blocked|queue_head_running|task_is_not_queue_head|dependency_not_done|"
      r"lease_not_held|active_run_without_progress|competing_open_prs|not_descended|"

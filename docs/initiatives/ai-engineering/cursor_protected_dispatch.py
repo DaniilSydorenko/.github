@@ -285,7 +285,7 @@ LAUNCH_DIAGNOSTICS = (
     "inventory_status", "inventory_reason", "inventory_detail", "inventory_phase",
     "agents_checked", "ref_audit_ok", "ref_audit_reason", "lease_error",
     "reservation_cancelled_before_post", "preview_decision", "preview_reason",
-    "handoff_action", "handoff_reason",
+    "handoff_action", "handoff_reason", "authorization_reason",
 )
 
 
@@ -372,6 +372,7 @@ def _run_gates_only(
     controller: Any = None,
     cursor_create: Any = None,
     queue_binding: Mapping[str, Any] | None = None,
+    target_reader: Any = None,
 ) -> dict[str, Any]:
     """Owner-triggered path through the real managed launch. Fail-closed.
 
@@ -477,6 +478,7 @@ def _run_gates_only(
     final_gate = _final_authorization_gate(controller, task, queue_binding)
     launch = launch_single_approved_issue(
         **({} if final_gate is None else {"final_gate": final_gate}),
+        **({} if target_reader is None else {"target_reader": target_reader}),
         request_id=rid,
         bundle=bundle,
         permit=permit if not missing else {},

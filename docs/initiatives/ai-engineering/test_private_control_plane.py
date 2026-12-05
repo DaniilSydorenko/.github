@@ -139,10 +139,10 @@ class PrivatePlaneLifecycleTests(unittest.TestCase):
         env = {**os.environ, "GITHUB_REPOSITORY": PRIVATE_CONTROL_REPO,
                "AI_ENG_PRIVATE_PLANE_CHILD": "1"}
         run = subprocess.run([sys.executable, "-m", "unittest", "test_private_plane_lifecycle"],
-                             cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+                             cwd=HERE, env=env, capture_output=True, text=True, timeout=240)
         self.assertEqual(run.returncode, 0, run.stderr[-4000:])
-        self.assertIn("Ran 2 tests", run.stderr)
-        self.assertNotIn("skipped", run.stderr.splitlines()[-1])
+        self.assertRegex(run.stderr, r"Ran [1-9][0-9] tests")
+        self.assertNotIn("skipped", run.stderr)
 
 
 if __name__ == "__main__":

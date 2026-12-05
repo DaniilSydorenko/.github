@@ -180,10 +180,15 @@ def _check_authorization(auth: Any, digest: str) -> None:
         raise QueueError("queue authorization missing or not bound to this spec")
 
 
+def _owner_authorization() -> Any:
+    import owner_authorization  # imports this module: resolved at call time
+
+    return owner_authorization
+
+
 def validate_document(doc: Any) -> tuple[CursorTask, ...]:
-    if not isinstance(doc, dict) or set(doc) != {"schema", "spec", "spec_digest",
-                                                  "authorization", "progress", "revision",
-                                                  "control"}:
+    if not isinstance(doc, dict) or set(doc) - {"owner_signature"} != {
+            "schema", "spec", "spec_digest", "authorization", "progress", "revision", "control"}:
         raise QueueError("queue document shape invalid")
     if doc["schema"] != SCHEMA or type(doc["revision"]) is not int or doc["revision"] < 1:
         raise QueueError("queue document schema or revision invalid")
@@ -191,6 +196,8 @@ def validate_document(doc: Any) -> tuple[CursorTask, ...]:
     if doc["spec_digest"] != spec_digest(doc["spec"]):
         raise QueueError("queue spec digest mismatch")
     _check_authorization(doc["authorization"], doc["spec_digest"])
+    if "owner_signature" in doc:
+        _owner_authorization().check_block(doc["owner_signature"], doc["spec_digest"])
     ctl = doc["control"]
     if (not isinstance(ctl, dict) or set(ctl) != {"state", "changed_by"}
             or ctl["state"] not in CONTROL_STATES or not isinstance(ctl["changed_by"], dict)):
@@ -251,14 +258,28 @@ def _write(store: Any, observed: Snapshot, doc: dict[str, Any]) -> str:
 
 
 def submit(store: Any, spec: dict[str, Any], *, workflow_run_id: str, actor: str,
-           expected_queue_revision: int | None) -> dict[str, Any]:
+           expected_queue_revision: int | None,
+           owner_bundle: tuple[str, str] | None = None, now: Any = None) -> dict[str, Any]:
     """Replace the queue with a newly authorized spec (owner workflow only).
 
     Only while the lease is IDLE and no queued task is RUNNING. The caller
     names the queue revision it read (None = expect no queue): stale = STOP.
     """
     validate_spec(spec)
+    auth, signed = _owner_authorization(), None
+    if auth.required(repository=spec["repository"], store=store):
+        # Private plane: only a queue the owner signed outside GitHub is admitted.
+        if owner_bundle is None:
+            raise auth.AuthorizationRefused("signed_authorization_missing")
+        signed = auth.verify_signed(*owner_bundle, spec, now=now)
+    elif owner_bundle is not None:
+        raise auth.AuthorizationRefused("authorization_for_another_control_plane")
     observed = store.read()
+    if signed is not None and (auth.parse_envelope(signed["envelope"])["lease_revision"]
+                               != observed.state["revision"]):
+        # Every write advances the revision, across handovers too, and the CAS below
+        # starts from this read: one signature can admit at most once.
+        raise auth.AuthorizationRefused("authorization_stale_or_already_used")
     if observed.state["phase"] != "IDLE":
         raise QueueError("queue can change only while the lease is IDLE")
     current = load(store, observed)
@@ -276,6 +297,8 @@ def submit(store: Any, spec: dict[str, Any], *, workflow_run_id: str, actor: str
            "control": {"state": "ACTIVE", "changed_by": {"workflow_run_id": workflow_run_id,
                                                          "actor": actor, "action": "submit"}},
            "revision": (current_rev or 0) + 1}
+    if signed is not None:
+        doc["owner_signature"] = signed
     _write(store, observed, doc)
     return doc
 
@@ -287,6 +310,8 @@ def reorder(store: Any, issue_order: list[int], *, workflow_run_id: str, actor: 
     Tasks that are not PENDING keep their position, so an executed or blocked
     prefix can never be rewritten.
     """
+    if _owner_authorization().required(store=store):
+        raise QueueError("a signed queue cannot be reordered; sign and submit a new one")
     observed = store.read()
     if observed.state["phase"] != "IDLE":
         raise QueueError("queue can change only while the lease is IDLE")
@@ -430,6 +455,9 @@ def set_control(store: Any, action: str, *, workflow_run_id: str, actor: str,
     """
     if action not in CONTROL_ACTIONS:
         raise QueueError("unknown queue control action")
+    if action == "resume" and _owner_authorization().required(store=store):
+        # Re-enabling launches is a permission: a dispatch alone may only take it away.
+        raise QueueError("resume needs a new signed authorization")
     target, allowed_from = CONTROL_ACTIONS[action]
     observed = store.read()
     current = load(store, observed)

@@ -14,6 +14,7 @@ from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import owner_authorization
 from cursor_pr_payload import existing_pr_payload, single_issue_payload
 from cursor_readonly import global_run_preflight
 from github_ref_lease import Controller, GitHubRefStore, LeaseError, RefConflict, agent_id_for
@@ -179,12 +180,25 @@ def _start_one_locked(*, request_id: str, target_url: str,
                       proposal: dict[str, Any], permit: dict[str, Any],
                       controller: Controller, cursor_reader: Any,
                       cursor_create: Any, success_reason: str,
-                      final_gate: Callable[[], str | None] | None = None) -> dict[str, Any]:
+                      final_gate: Callable[[], str | None] | None = None,
+                      target_reader: Any = None) -> dict[str, Any]:
     """One shared protected admission/POST transaction for PR and Issue origins.
 
     ``final_gate`` re-reads the owner authorization after the (minutes long)
     post-reservation scan: a non-None reason cancels the reservation, no POST.
+    Every provider create goes through here, so the private plane's owner signature
+    is enforced here, whatever route or caller-built permit led to it.
     """
+    signature_refusal = None
+    if owner_authorization.required(repository=permit.get("repository"),
+                                    store=controller.store):
+        def signature_refusal() -> str | None:
+            return owner_authorization.launch_refusal(
+                controller.store, target_url, proposal["payload"], target_reader)
+
+        refused = signature_refusal()
+        if refused is not None:
+            return _result("STOP", "owner_authorization_refused", authorization_reason=refused)
     audit_ok, audit_reason = _audit(controller)
     if not audit_ok:
         return _result("STOP", "lease_ref_exclusive_protection_unverified",
@@ -213,10 +227,12 @@ def _start_one_locked(*, request_id: str, target_url: str,
             blocked = "provider_inventory_unverified_after_reservation"
         elif not audit_again:
             blocked = "lease_ref_audit_failed_after_reservation"
-        elif final_gate is not None:
+        elif final_gate is not None or signature_refusal is not None:
             # DISPATCHING must CAS from the commit the authorization was read on.
             checked_sha = controller.store.read().sha
-            blocked = final_gate()
+            blocked = None if final_gate is None else final_gate()
+            if blocked is None and signature_refusal is not None:
+                blocked = signature_refusal()
         if blocked is None:
             try:
                 controller.transition(request_id, "RESERVED", "DISPATCHING",
@@ -319,8 +335,8 @@ def launch_single_approved_pr(*, request_id: str, bundle: dict[str, Any],
 def launch_single_approved_issue(*, request_id: str, bundle: dict[str, Any],
                                  permit: dict[str, Any], controller: Controller,
                                  cursor_reader: Any, cursor_create: Any,
-                                 final_gate: Callable[[], str | None] | None = None
-                                 ) -> dict[str, Any]:
+                                 final_gate: Callable[[], str | None] | None = None,
+                                 target_reader: Any = None) -> dict[str, Any]:
     """One next-Issue run, using the SAME global lease and Cursor gateway.
 
     Requires BOTH accepted one-Issue preview and a separately attested accepted
@@ -394,4 +410,5 @@ def launch_single_approved_issue(*, request_id: str, bundle: dict[str, Any],
         proposal=proposal, permit=permit, controller=controller,
         cursor_reader=cursor_reader, cursor_create=cursor_create,
         success_reason="single_new_issue_run_created", final_gate=final_gate,
+        target_reader=target_reader,
     )

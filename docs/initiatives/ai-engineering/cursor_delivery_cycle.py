@@ -41,6 +41,7 @@ import cursor_integration_policy as integration_policy
 import cursor_queue_ops
 import cursor_run_report
 import cursor_task_prep
+import owner_authorization
 from cursor_tasks import OWNER, TASKS, CursorTask, activate, registry, task_for, task_for_issue_number
 from github_ref_lease import Controller, GitHubRefStore, LeaseError, fingerprint
 from sequential_handoff import request_id_for_issue
@@ -519,6 +520,9 @@ def _queue_summary(doc: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return {"queue_id": doc["spec"]["queue_id"], "revision": doc["revision"],
             "repository": doc["spec"]["repository"], "spec_digest": doc["spec_digest"],
             "authorization": doc["authorization"],
+            "owner_signature": None if "owner_signature" not in doc else
+            {k: doc["owner_signature"][k] for k in
+             ("authorization_id", "key_fingerprint", "envelope_digest")},
             "accept_subagent_risk": doc["spec"]["accept_subagent_risk"],
             "max_launches": doc["spec"]["max_launches"],
             "control": doc["control"]["state"], "policy": doc["spec"]["policy"],
@@ -603,6 +607,8 @@ def _readonly_main() -> dict[str, Any]:
             return {"decision": "STOP", "reason": "no_queue_task_to_evaluate"}
     result = readonly_preflight(lease_state_reader=lambda: store.read().state,
                                 cursor_api=cursor_api, dispatch=dispatch)
+    if owner_authorization.required():
+        result = {**result, "owner_authorization": owner_authorization.report(doc, gh)}
     return {**result, "queue": _queue_summary(doc)}
 
 
@@ -695,7 +701,8 @@ def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
             main_sha_reader=lambda: live_main_sha(task), cursor_api=cursor_api,
             attestations={} if readonly else attestations_from_env(), bundle_builder=builder,
             controller=controller, cursor_create=cursor_create,
-            queue_binding=None if readonly else binding)
+            queue_binding=None if readonly else binding,
+            target_reader=None if readonly else gh)
 
     return dispatch
 
@@ -842,7 +849,15 @@ def _submit_main(store: Any, gh: Any, args: Any) -> dict[str, Any]:
     expected = None if args.expected_queue_revision in (None, "", "none") \
         else int(args.expected_queue_revision)
     try:
-        if args.action == "submit-queue":
+        if args.action == "submit-queue" and owner_authorization.required():
+            # The signed bundle is the whole request: no unsigned field is accepted.
+            if args.request_json or args.repository or expected is not None:
+                raise ValueError("this control plane accepts only a signed authorization")
+            doc = owner_authorization.admit(gh, store, args.signed_authorization,
+                                            workflow_run_id=run_id, actor=actor)
+        elif args.action == "submit-queue":
+            if args.signed_authorization:
+                raise ValueError("signed authorizations belong to the private control plane")
             request = json.loads(args.request_json)
             # The repository arrives only through a choice input limited to public
             # targets; free text can never name a private repository (#226).
@@ -896,7 +911,8 @@ def main(argv: list[str] | None = None) -> int:
     prep.add_argument("--issues", required=True)
     prep.add_argument("--queue-id", required=True)
     subq = sub.add_parser("submit-queue")
-    subq.add_argument("--request-json", required=True)
+    subq.add_argument("--request-json", default="")
+    subq.add_argument("--signed-authorization", default="")
     subq.add_argument("--repository", default="")
     subq.add_argument("--expected-queue-revision")
     ctl = sub.add_parser("control-queue")
