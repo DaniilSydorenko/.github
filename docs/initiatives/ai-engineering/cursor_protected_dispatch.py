@@ -358,7 +358,24 @@ def run_gates_only(
             lease_pr_url=writer.get("lease_pr_url"),
         )
     if fingerprint(rid) in lease_state.get("consumed_request_hashes", []):
-        return _stop("request_already_consumed", request_id=rid)
+        # Recovery is only available to the privileged GitHubRefStore writer.
+        # It re-reads the exact lease ref and proves the most recent protected
+        # edge was RESERVED -> IDLE for this same request/target before POST.
+        # No controller, public read-only run, stale snapshot, or ambiguous
+        # DISPATCHING/terminal history can bypass the replay gate.
+        target = task.issue_url
+        store = getattr(controller, "store", None)
+        if not (isinstance(store, GitHubRefStore)
+                and store.api == "https://api.github.com/repos/" + LEASE_REPO
+                and store.ref == LEASE_REF):
+            return _stop("request_already_consumed", request_id=rid)
+        try:
+            latest = store.read()
+            if (latest.state != lease_state
+                    or not store.proves_cancelled_reservation(latest, rid, target)):
+                return _stop("request_already_consumed", request_id=rid)
+        except (ValueError, TypeError, KeyError, OSError, LeaseError):
+            return _stop("request_already_consumed", request_id=rid)
     try:
         preflight = issue_preflight()
     except (ValueError, TypeError, KeyError, OSError) as exc:
