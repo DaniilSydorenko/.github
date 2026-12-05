@@ -34,17 +34,15 @@
   },
   "239": {
    "evidence": {
-    "bound_head": "45fababeb241695caa667f4ceafe916e273de640",
-    "bound_pr": 249,
-    "request_id": "seq-b7b0295cab01eb00ea096f002e415087",
-    "verified_head": "45fababeb241695caa667f4ceafe916e273de640",
-    "verified_merge_sha": "4685dd147cb22f1a11654150dde7033819485537",
+    "exact_head": "45fababeb241695caa667f4ceafe916e273de640",
+    "merge_sha": "4685dd147cb22f1a11654150dde7033819485537",
+    "pr_number": 249,
     "workflow_run_id": "47556209956"
    },
-   "state": "RUNNING"
+   "state": "DONE"
   }
  },
- "revision": 10,
+ "revision": 11,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
