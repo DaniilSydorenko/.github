@@ -24,15 +24,18 @@
    "state": "DONE"
   },
   "244": {
-   "evidence": {},
-   "state": "PENDING"
+   "evidence": {
+    "request_id": "seq-5336238fafa20eedb79bfd33c1b59bfb",
+    "workflow_run_id": "47567787377"
+   },
+   "state": "RUNNING"
   },
   "245": {
    "evidence": {},
    "state": "PENDING"
   }
  },
- "revision": 16,
+ "revision": 17,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
