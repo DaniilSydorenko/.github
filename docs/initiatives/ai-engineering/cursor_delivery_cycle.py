@@ -542,7 +542,8 @@ def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
             return build_launch_bundle(gh, task, collected=collected, main_sha=main_sha,
                                        lease_state=lease_state,
                                        owner_bootstrap_authorized=boot,
-                                       previous_pr_number=prev)
+                                       previous_pr_number=prev, queue_doc=doc_now,
+                                       trusted_actor=os.environ.get("AI_ENG_TARGET_MERGE_ACTOR") if not readonly else None)
 
         # Read-only: no writer, no POST client, no attestations, whatever the
         # activation flag or environment says. The permit can never be complete.
