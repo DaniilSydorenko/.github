@@ -278,8 +278,8 @@ class CursorProtectedDispatchTests(TestCase):
         store = GitHubRefStore("DaniilSydorenko/.github", "fake")
         controller = Controller(store)
         snapshot = Snapshot("a" * 40, "b" * 40, consumed)
-        with patch.object(store, "read", return_value=snapshot), \\
-                patch.object(store, "proves_cancelled_reservation", return_value=True) as proof, \\
+        with patch.object(store, "read", return_value=snapshot), \
+                patch.object(store, "proves_cancelled_reservation", return_value=True) as proof, \
                 patch.object(cursor_protected_dispatch, "launch_single_approved_issue",
                              return_value={"state": "STOP", "reason": "test_only"}):
             result = self._run(lease_state_reader=lambda: consumed,
@@ -287,13 +287,13 @@ class CursorProtectedDispatchTests(TestCase):
         self.assertNotEqual(result.get("reason"), "request_already_consumed")
         proof.assert_called_once_with(snapshot, rid,
             "https://github.com/DaniilSydorenko/haversine-geolocation/issues/220")
-        with patch.object(store, "read", return_value=snapshot), \\
+        with patch.object(store, "read", return_value=snapshot), \
                 patch.object(store, "proves_cancelled_reservation", return_value=False):
             blocked = self._run(lease_state_reader=lambda: consumed,
                                 controller=controller)
         self.assertEqual(blocked["reason"], "request_already_consumed")
         changed = {**consumed, "revision": 99}
-        with patch.object(store, "read", return_value=snapshot), \\
+        with patch.object(store, "read", return_value=snapshot), \
                 patch.object(store, "proves_cancelled_reservation", return_value=True):
             blocked = self._run(lease_state_reader=lambda: changed,
                                 controller=controller)
