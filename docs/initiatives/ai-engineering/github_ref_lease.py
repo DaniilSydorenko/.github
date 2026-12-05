@@ -111,7 +111,7 @@ class Controller:
     def __init__(self, store: Store):
         self.store = store
 
-    def acquire(self, request_id: str, pr_url: str) -> str:
+    def acquire(self, request_id: str, pr_url: str, *, recover_pre_post: bool = False) -> str:
         """Reserve exactly one scoped work item: existing PR or new Issue.
 
         For an Issue origin, pr_url is initially the issue URL; when the
@@ -128,15 +128,18 @@ class Controller:
         if old.state["phase"] != "IDLE":
             return "ALREADY_OWNED" if old.state["request_id"] == request_id else "BUSY"
         used = old.state["consumed_request_hashes"]
-        if fingerprint(request_id) in used:
-            return "ALREADY_CONSUMED"  # Never make even one more Cursor POST.
-        if len(used) >= MAX_CONSUMED_REQUESTS:
+        consumed = fingerprint(request_id) in used
+        if consumed:
+            if not (recover_pre_post and isinstance(self.store, GitHubRefStore)
+                    and self.store.proves_cancelled_reservation(old, request_id, pr_url)):
+                return "ALREADY_CONSUMED"
+        if not consumed and len(used) >= MAX_CONSUMED_REQUESTS:
             return "HISTORY_FULL"  # Owner must redesign capacity; never evict.
         nxt = {**old.state, "revision": old.state["revision"] + 1,
                "phase": "RESERVED", "request_id": request_id, "agent_id": agent_id,
                "pr_url": pr_url, "run_id": None,
                "source_issue_url": pr_url if "/issues/" in pr_url else None,
-               "consumed_request_hashes": [*used, fingerprint(request_id)]}
+               "consumed_request_hashes": list(used) if consumed else [*used, fingerprint(request_id)]}
         try:
             self.store.advance(old, nxt)
         except RefConflict:
@@ -319,6 +322,37 @@ class GitHubRefStore:
         check_state(state)
         return Snapshot(sha, tree, state)
 
+    def proves_cancelled_reservation(self, observed: Snapshot, request_id: str,
+                                     pr_url: str) -> bool:
+        """Only the immediate protected RESERVED -> IDLE edge proves no POST.
+        Never infer from provider absence, an old log, or a terminal run.
+        """
+        if (observed.state["phase"] != "IDLE"
+                or not observed.state["consumed_request_hashes"]
+                or observed.state["consumed_request_hashes"][-1] != fingerprint(request_id)):
+            return False
+        commit = self._call("GET", "/git/commits/" + observed.sha)
+        parents = commit.get("parents")
+        if (not isinstance(parents, list) or len(parents) != 1
+                or not SHA.fullmatch(str(parents[0].get("sha")))):
+            return False
+        parent = self._call("GET", "/git/commits/" + parents[0]["sha"])
+        msg = parent.get("message", "")
+        if not isinstance(msg, str) or not msg.startswith(PREFIX):
+            return False
+        try:
+            prior = json.loads(msg[len(PREFIX):])
+            check_state(prior)
+        except (ValueError, TypeError, LeaseError):
+            return False
+        return (prior["phase"] == "RESERVED"
+                and prior["request_id"] == request_id
+                and prior["pr_url"] == pr_url
+                and prior["run_id"] is None
+                and prior["revision"] + 1 == observed.state["revision"]
+                and prior["consumed_request_hashes"] == observed.state["consumed_request_hashes"]
+                and parent.get("tree", {}).get("sha") == observed.tree)
+
     def read_file(self, tree: str, name: str) -> bytes | None:
         """One top-level blob of a ref tree; None only when it is absent."""
         if not SHA.fullmatch(tree) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,40}", name):
@@ -370,6 +404,10 @@ class GitHubRefStore:
             if (observed.state["phase"] != "IDLE" or state["phase"] != "RESERVED"
                     or current[-1] != fingerprint(state["request_id"])):
                 raise LeaseError("request history append without new owned admission")
+        if (observed.state["phase"] == "IDLE" and state["phase"] == "RESERVED"
+                and len(current) == len(prior)
+                and not self.proves_cancelled_reservation(observed, state["request_id"], state["pr_url"])):
+            raise LeaseError("replayed admission lacks immediate pre-POST cancellation proof")
         # One immutable Issue-origin identifier; never rewrite it while active.
         source = observed.state.get("source_issue_url")
         updated_source = state.get("source_issue_url")

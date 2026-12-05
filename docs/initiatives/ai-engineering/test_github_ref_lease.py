@@ -441,5 +441,38 @@ class GithubAPIAdapterTests(unittest.TestCase):
                 api.read()
 
 
+
+class PrePostRecoveryTests(unittest.TestCase):
+    def test_only_immediate_cancelled_reservation_is_recoverable(self):
+        rid = "safe-recovery-239"
+        url = "https://github.com/example/repo/issues/239"
+        memory = MemoryGitRef()
+        controller = Controller(memory)
+        controller.acquire(rid, url)
+        reserved = memory.read().state
+        controller.transition(rid, "RESERVED", "IDLE")
+        idle = memory.read()
+        store = GitHubRefStore("example/repo", "fake")
+        for phase, target, revision, expected in (
+            ("RESERVED", url, 1, True),
+            ("DISPATCHING", url, 1, False),
+            ("RESERVED", url, 0, False),
+            ("RESERVED", "https://github.com/example/repo/issues/240", 1, False),
+        ):
+            with self.subTest(phase=phase, target=target, revision=revision):
+                prior = {**reserved, "phase": phase, "pr_url": target, "revision": revision}
+                with patch.object(store, "_call", side_effect=[
+                    {"parents": [{"sha": "c" * 40}]},
+                    {"message": PREFIX + json.dumps(prior), "tree": {"sha": idle.tree}},
+                ]):
+                    self.assertEqual(store.proves_cancelled_reservation(idle, rid, url), expected)
+        with patch.object(store, "read", return_value=idle), \
+                patch.object(store, "proves_cancelled_reservation", return_value=True), \
+                patch.object(store, "advance") as advance:
+            self.assertEqual(Controller(store).acquire(rid, url), "ALREADY_CONSUMED")
+            self.assertEqual(Controller(store).acquire(rid, url, recover_pre_post=True), "ACQUIRED")
+            self.assertEqual(advance.call_args.args[1]["consumed_request_hashes"],
+                             idle.state["consumed_request_hashes"])
+
 if __name__ == "__main__":
     unittest.main()
