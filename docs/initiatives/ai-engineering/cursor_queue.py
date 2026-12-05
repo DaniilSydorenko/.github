@@ -369,6 +369,42 @@ def record_repair(store: Any, issue: int, *, expected_spec_digest: str, request_
     raise QueueError("repair accounting write kept conflicting; stop")
 
 
+VERIFICATION_FACTS = ("bound_pr", "bound_head", "verified_head", "verified_merge_sha")
+
+
+def record_running_facts(store: Any, issue: int, facts: Mapping[str, Any], *,
+                         expected_spec_digest: str) -> dict[str, Any]:
+    """Write-once verification evidence of the RUNNING task, in the protected ref.
+
+    The exact head the engine first verified, and later the head and merge commit it
+    accepted, must outlive the run that observed them. A recorded value never changes;
+    nothing may be reconstructed afterwards from what GitHub currently shows.
+    """
+    for _ in range(3):
+        observed = store.read()
+        current = load(store, observed)
+        if current is None or current["spec_digest"] != expected_spec_digest:
+            raise QueueError("queue spec changed; verification evidence not recorded")
+        entry = current["progress"].get(str(issue))
+        if entry is None or entry["state"] != "RUNNING":
+            raise QueueError("verification evidence needs the RUNNING queue task")
+        evidence = entry["evidence"]
+        if any(k not in VERIFICATION_FACTS for k in facts) or any(
+                k in evidence and evidence[k] != v for k, v in facts.items()):
+            raise QueueError("recorded verification evidence cannot change")
+        if all(k in evidence for k in facts):
+            return current  # idempotent retry
+        doc = copy.deepcopy(current)
+        doc["progress"][str(issue)]["evidence"] = {**evidence, **facts}
+        doc["revision"] = current["revision"] + 1
+        try:
+            _write(store, observed, doc)
+            return doc
+        except RefConflict:
+            continue
+    raise QueueError("verification evidence write kept conflicting; stop")
+
+
 CONTROL_ACTIONS = {"pause": ("PAUSED", {"ACTIVE"}), "resume": ("ACTIVE", {"PAUSED"}),
                    "stop": ("STOPPED", {"ACTIVE", "PAUSED"})}
 

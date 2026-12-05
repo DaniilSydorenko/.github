@@ -462,8 +462,11 @@ class PrePostRecoveryTests(unittest.TestCase):
             with self.subTest(phase=phase, target=target, revision=revision):
                 prior = {**reserved, "phase": phase, "pr_url": target, "revision": revision}
                 with patch.object(store, "_call", side_effect=[
-                    {"parents": [{"sha": "c" * 40}]},
-                    {"message": PREFIX + json.dumps(prior), "tree": {"sha": idle.tree}},
+                    {"parents": [{"sha": "c" * 40}], "tree": {"sha": idle.tree},
+                     "message": PREFIX + json.dumps(idle.state)},
+                    {"message": PREFIX + json.dumps(prior), "tree": {"sha": idle.tree},
+                     "parents": [{"sha": "d" * 40}]},
+                    {"message": PREFIX + json.dumps(initial_state()), "tree": {"sha": idle.tree}},
                 ]):
                     self.assertEqual(store.proves_cancelled_reservation(idle, rid, url), expected)
         with patch.object(store, "read", return_value=idle), \

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 SHA = __import__("re").compile(r"[0-9a-f]{40}\Z")
+OUTCOME_UNKNOWN = "merge_outcome_unknown"
 
 
 def merge_exact_head(transport: Any, *, repository: str, pr_number: int, head_sha: str,
@@ -40,7 +41,10 @@ def merge_exact_head(transport: Any, *, repository: str, pr_number: int, head_sh
     if isinstance(result, dict) and result.get("merged") is True:
         return {"outcome": "MERGED", "merged": True, "merge_sha": result.get("sha"),
                 "exact_head": head_sha}
-    return stop("merge_refused_by_github", detail=str((result or {}).get("message"))[:200])
+    message = str((result or {}).get("message"))[:200]
+    if message == OUTCOME_UNKNOWN:
+        return stop(OUTCOME_UNKNOWN)  # may have merged: only a fresh GitHub read decides
+    return stop("merge_refused_by_github", detail=message)
 
 
 class GitHubMergeTransport:
@@ -55,6 +59,7 @@ class GitHubMergeTransport:
 
     def put_json(self, path: str, body: Mapping[str, Any]) -> Any:
         import json
+        import http.client
         import urllib.error
         import urllib.request
         req = urllib.request.Request(
@@ -65,4 +70,8 @@ class GitHubMergeTransport:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return json.loads(resp.read().decode() or "null")
         except urllib.error.HTTPError as exc:  # 405/409: head moved or not mergeable
+            if exc.code >= 500:
+                return {"merged": False, "message": OUTCOME_UNKNOWN}
             return {"merged": False, "message": f"http_{exc.code}"}
+        except (OSError, ValueError, http.client.HTTPException):
+            return {"merged": False, "message": OUTCOME_UNKNOWN}

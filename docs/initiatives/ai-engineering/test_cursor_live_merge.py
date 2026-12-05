@@ -166,7 +166,8 @@ class EndToEndQueueTests(unittest.TestCase):
         gate.transition(RID, "DISPATCHING", "RUNNING", run_id="run-00000000-0000-0000-0000-0000000000aa")
         gate.transition(RID, "RUNNING", "VERIFYING")
         gate.bind_generated_pr(RID, expected_issue_url=TASK.issue_url, generated_pr_url=PR)
-        doc = q.set_progress(store, TASK.issue, "RUNNING", {"request_id": RID},
+        doc = q.set_progress(store, TASK.issue, "RUNNING",
+                             {"request_id": RID, "bound_pr": 301, "bound_head": HEAD},
                              expected_spec_digest=doc["spec_digest"])
         gh = FakeGH({**gh_routes(), f"/repos/{TASK.repository}/rules/branches/{TASK.default_branch}": [
             {"type": "required_status_checks",

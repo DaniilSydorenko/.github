@@ -24,6 +24,7 @@ import cursor_queue as q
 import cursor_queue_ops as ops
 from control_plane import control_repo
 from cursor_protected_dispatch import APPROVED_OPERATION, CONTROL_ACTOR, ProtectedCursorContext
+from sequential_handoff import request_id_for_issue
 
 BATCH_OPERATION = "cursor-batch-tick"
 TICK_WORKFLOW = ".github/workflows/ai-eng-batch-tick.yml"
@@ -68,13 +69,21 @@ def tick_gate(doc: Mapping[str, Any] | None, lease_state: Mapping[str, Any],
     head = q.next_task(doc)
     if head is None:
         return _noop("queue_complete")
+    progress = doc["progress"][str(head.issue)]["state"]
     if lease_state.get("phase") == "IDLE":
+        if progress == "RUNNING" and ops.authorization_gate(doc, now) is None:
+            # Interrupted after release: only GitHub/lease evidence may record the outcome.
+            return {"act": True, "issue": head.issue, "mode": "reconcile_released",
+                    "cursor_post_attempted": False}
         blocked = ops.dispatch_gate(doc, head, now)
         return _noop(blocked) if blocked else {"act": True, "issue": head.issue,
                                                "mode": "dispatch", "cursor_post_attempted": False}
     # Lease held: only the queue's own in-flight task may be continued.
+    # A run can die after taking the lease but before recording RUNNING.
+    unrecorded = (progress == "PENDING" and lease_state.get("request_id")
+                  == request_id_for_issue(head.repository, head.issue))
     if (lease_state.get("source_issue_url") != head.issue_url
-            or doc["progress"][str(head.issue)]["state"] != "RUNNING"):
+            or not (progress == "RUNNING" or unrecorded)):
         return _noop("lease_not_held_by_queue_task")
     blocked = ops.authorization_gate(doc, now)
     if blocked == "queue_authorization_expired":

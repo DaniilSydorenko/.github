@@ -14,6 +14,7 @@ from typing import Any, Mapping
 import cursor_queue as q
 from github_ref_lease import fingerprint
 from cursor_tasks import DEFAULT_MODEL, CursorTask
+from sequential_handoff import request_id_for_issue
 
 PR_NUMBER = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/([1-9][0-9]*)\Z")
 
@@ -178,7 +179,11 @@ def sync_progress(store: Any, doc: Mapping[str, Any], result: Mapping[str, Any],
     lease = store.read().state
     steps = [s.get("outcome") for s in result.get("lifecycle_steps") or [result]]
     digest = doc["spec_digest"]
-    if state == "PENDING" and lease.get("phase") != "IDLE" \
+    # A managed reservation has provably not reached the provider and is cancelled by
+    # the next advance; recording RUNNING (forward-only) would strand the task.
+    reserved_only = (lease.get("phase") == "RESERVED"
+                     and lease.get("request_id") == request_id_for_issue(head.repository, head.issue))
+    if state == "PENDING" and lease.get("phase") != "IDLE" and not reserved_only \
             and lease.get("source_issue_url") == head.issue_url:
         return q.set_progress(store, head.issue, "RUNNING",
                               {"request_id": lease.get("request_id"),

@@ -12,7 +12,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Iterator, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -21,6 +21,8 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 REQ = re.compile(r"[A-Za-z0-9_.:-]{8,128}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 MAX_CONSUMED_REQUESTS = 256  # Never evict history automatically; stop instead.
+MAX_PRE_POST_CANCELLATIONS = 5  # Per request; then the owner decides, never a loop.
+MAX_HISTORY_WALK = 60  # Commits inspected to prove what happened to one request.
 PHASES = {"IDLE", "RESERVED", "DISPATCHING", "RUNNING", "VERIFYING", "BLOCKED"}
 
 
@@ -147,7 +149,7 @@ class Controller:
         return "ACQUIRED"
 
     def transition(self, request_id: str, from_phase: str, to_phase: str,
-                   *, run_id: str | None = None) -> str:
+                   *, run_id: str | None = None, expected_sha: str | None = None) -> str:
         # Releasing a started run is never a plain transition: terminal Cursor/OpenHands
         # state and owner acceptance are external facts (see release_verified).
         if to_phase == "IDLE" and from_phase != "RESERVED":
@@ -164,6 +166,9 @@ class Controller:
             raise LeaseError("run id required")
         old = self.store.read()
         check_state(old.state)
+        if expected_sha is not None and old.sha != expected_sha:
+            # A decision was taken on another commit (e.g. a queue write since).
+            raise RefConflict("lease ref moved since it was checked")
         if old.state["request_id"] != request_id or old.state["phase"] != from_phase:
             raise LeaseError("owner/phase mismatch")
         nxt = {**old.state, "revision": old.state["revision"] + 1, "phase": to_phase}
@@ -322,36 +327,99 @@ class GitHubRefStore:
         check_state(state)
         return Snapshot(sha, tree, state)
 
+    def _state_commit(self, sha: str) -> tuple[dict[str, Any], str, str | None] | None:
+        """(state, tree, single parent) of one lease commit, or None if unverifiable."""
+        commit = self._call("GET", "/git/commits/" + sha)
+        if not isinstance(commit, dict):
+            return None
+        msg, tree, parents = commit.get("message"), commit.get("tree"), commit.get("parents")
+        if not isinstance(msg, str) or not msg.startswith(PREFIX) or not isinstance(tree, dict):
+            return None
+        try:
+            state = json.loads(msg[len(PREFIX):])
+            check_state(state)
+        except (ValueError, TypeError, LeaseError):
+            return None
+        parent = None
+        if (isinstance(parents, list) and len(parents) == 1 and isinstance(parents[0], dict)
+                and SHA.fullmatch(str(parents[0].get("sha")))):
+            parent = parents[0]["sha"]
+        return state, str(tree.get("sha")), parent
+
+    def _history(self, observed: Snapshot) -> Iterator[tuple[dict[str, Any], str]]:
+        """(state, tree) of each ancestor of ``observed``, newest first, bounded.
+
+        Stops silently at anything unverifiable: a snapshot that differs from its own
+        commit, a root or merge commit, a foreign message, an invalid state or a
+        revision gap. Callers must treat exhaustion as "unproven". Transport errors
+        raise LeaseError.
+        """
+        found = self._state_commit(observed.sha)
+        if found is None or found[0] != observed.state or found[1] != observed.tree:
+            return
+        revision, parent = observed.state["revision"], found[2]
+        for _ in range(MAX_HISTORY_WALK):
+            if parent is None:
+                return
+            found = self._state_commit(parent)
+            revision -= 1
+            if found is None or found[0]["revision"] != revision:
+                return
+            state, tree, parent = found
+            yield state, tree
+
     def proves_cancelled_reservation(self, observed: Snapshot, request_id: str,
                                      pr_url: str) -> bool:
-        """Only the immediate protected RESERVED -> IDLE edge proves no POST.
+        """True only if the protected history proves this request NEVER passed RESERVED.
+
+        Every commit from ``observed`` back to the first admission of the request
+        must be either its own RESERVED state or the IDLE state left by cancelling
+        it (queue-only writes repeat the lease state and are allowed in between).
+        Any DISPATCHING or later phase means a POST may have happened. Bounded:
+        after MAX_PRE_POST_CANCELLATIONS cancellations the owner decides.
         Never infer from provider absence, an old log, or a terminal run.
         """
-        if (observed.state["phase"] != "IDLE"
-                or not observed.state["consumed_request_hashes"]
-                or observed.state["consumed_request_hashes"][-1] != fingerprint(request_id)):
+        used = observed.state["consumed_request_hashes"]
+        if observed.state["phase"] != "IDLE" or not used or used[-1] != fingerprint(request_id):
             return False
-        commit = self._call("GET", "/git/commits/" + observed.sha)
-        parents = commit.get("parents")
-        if (not isinstance(parents, list) or len(parents) != 1
-                or not SHA.fullmatch(str(parents[0].get("sha")))):
-            return False
-        parent = self._call("GET", "/git/commits/" + parents[0]["sha"])
-        msg = parent.get("message", "")
-        if not isinstance(msg, str) or not msg.startswith(PREFIX):
-            return False
-        try:
-            prior = json.loads(msg[len(PREFIX):])
-            check_state(prior)
-        except (ValueError, TypeError, LeaseError):
-            return False
-        return (prior["phase"] == "RESERVED"
-                and prior["request_id"] == request_id
-                and prior["pr_url"] == pr_url
-                and prior["run_id"] is None
-                and prior["revision"] + 1 == observed.state["revision"]
-                and prior["consumed_request_hashes"] == observed.state["consumed_request_hashes"]
-                and parent.get("tree", {}).get("sha") == observed.tree)
+        child, child_tree, cancelled = observed.state, observed.tree, 0
+        for state, tree in self._history(observed):
+            reserved_child = child["phase"] == "RESERVED"
+            if state["consumed_request_hashes"] != used:
+                # The commit before the first admission closes the proof.
+                return (reserved_child and state["phase"] == "IDLE"
+                        and state["consumed_request_hashes"] == used[:-1]
+                        and 1 <= cancelled <= MAX_PRE_POST_CANCELLATIONS)
+            if state["phase"] == "RESERVED":
+                if (state["request_id"] != request_id or state["pr_url"] != pr_url
+                        or state["run_id"] is not None):
+                    return False
+                if not reserved_child:  # the RESERVED -> IDLE cancellation edge
+                    if tree != child_tree:
+                        return False
+                    cancelled += 1
+            elif state["phase"] != "IDLE" or (
+                    not reserved_child and {**state, "revision": 0} != {**child, "revision": 0}):
+                return False
+            child, child_tree = state, tree
+        return False
+
+    def released_target(self, observed: Snapshot, request_id: str) -> str | None:
+        """Work URL the lease held for ``request_id`` immediately before it was released.
+
+        Only queue-only writes may sit between ``observed`` (IDLE) and the release.
+        """
+        if observed.state["phase"] != "IDLE":
+            return None
+        for state, _tree in self._history(observed):
+            if state["phase"] == "IDLE":
+                if {**state, "revision": 0} != {**observed.state, "revision": 0}:
+                    return None
+                continue
+            if state["request_id"] == request_id and state["phase"] in ("VERIFYING", "BLOCKED"):
+                return state["pr_url"]
+            return None
+        return None
 
     def read_file(self, tree: str, name: str) -> bytes | None:
         """One top-level blob of a ref tree; None only when it is absent."""
@@ -407,7 +475,7 @@ class GitHubRefStore:
         if (observed.state["phase"] == "IDLE" and state["phase"] == "RESERVED"
                 and len(current) == len(prior)
                 and not self.proves_cancelled_reservation(observed, state["request_id"], state["pr_url"])):
-            raise LeaseError("replayed admission lacks immediate pre-POST cancellation proof")
+            raise LeaseError("replayed admission lacks pre-POST cancellation proof")
         # One immutable Issue-origin identifier; never rewrite it while active.
         source = observed.state.get("source_issue_url")
         updated_source = state.get("source_issue_url")

@@ -98,6 +98,11 @@ def from_environment() -> LiveCursorReadOnly:
 # Bounded parallel GETs; same evidence, same fail-closed result. 6 workers drew
 # RemoteDisconnected from the provider live (run 46144384113); 3 plus a retry pause.
 RUN_READ_CONCURRENCY = 3
+# Whole-scan bound against a hung or throttled provider; exceeding it is incomplete
+# evidence, never CLEAR. It must not reject a merely slow scan: single-scan read-only
+# preflight steps with ~285 agents took 151-215 s, before any #265 retry backoff.
+# It does not guarantee the job limit; an interrupted dispatch is recoverable.
+SCAN_DEADLINE_S = 360.0
 
 
 def _read_run(api, ident: str, latest: str) -> dict:
@@ -109,7 +114,9 @@ def _read_run(api, ident: str, latest: str) -> dict:
 
 def global_run_preflight(api, *, global_account_scope_verified: bool,
                          max_pages: int = 10,
-                         concurrency: int = RUN_READ_CONCURRENCY) -> dict:
+                         concurrency: int = RUN_READ_CONCURRENCY,
+                         deadline_s: float = SCAN_DEADLINE_S,
+                         clock=time.monotonic) -> dict:
     """Return STOP/BUSY/CLEAR observational result; never authorizes dispatch.
 
     Caller must attest full account scope independently of any untrusted Issue.
@@ -130,6 +137,16 @@ def global_run_preflight(api, *, global_account_scope_verified: bool,
         return {"status": "STOP", "reason": "invalid_concurrency", "can_launch": False}
     seen_agents, seen_cursors = set(), set()
     cursor, phase = None, "list"
+    started = clock()
+
+    def within_deadline() -> None:
+        if clock() - started > deadline_s:
+            raise CursorReadError("scan deadline exceeded")
+
+    def read_run(ident: str, latest: str) -> dict:
+        within_deadline()  # queued reads fail fast instead of outliving the scan
+        return _read_run(api, ident, latest)
+
     try:
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
             for _ in range(max_pages):
@@ -137,6 +154,7 @@ def global_run_preflight(api, *, global_account_scope_verified: bool,
                 if cursor:
                     params["cursor"] = cursor
                 phase = "list"
+                within_deadline()
                 page = api.get_json("/v1/agents", params)
                 items = page.get("items")
                 if not isinstance(items, list):
@@ -161,7 +179,7 @@ def global_run_preflight(api, *, global_account_scope_verified: bool,
                         raise CursorReadError("latest run unavailable")
                     idle.append((ident, latest))
                 phase = "run"
-                futures = [pool.submit(_read_run, api, ident, latest) for ident, latest in idle]
+                futures = [pool.submit(read_run, ident, latest) for ident, latest in idle]
                 for (ident, _latest), future in zip(idle, futures):
                     run = future.result()  # a worker's CursorReadError fails the scan closed
                     if run.get("status") in ("CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"):
@@ -171,6 +189,7 @@ def global_run_preflight(api, *, global_account_scope_verified: bool,
                         raise CursorReadError("unknown run status " + _enum(run.get("status")))
                 cursor = page.get("nextCursor")
                 if cursor is None:
+                    within_deadline()
                     return {"status": "CLEAR", "reason": "no_active_cursor_agents",
                             "can_launch": False, "observed_agents": len(seen_agents)}
                 if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
