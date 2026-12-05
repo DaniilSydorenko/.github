@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from typing import Any, Callable, Mapping
 
 from cursor_acceptance import ELIGIBLE, evaluate
@@ -37,9 +38,11 @@ import cursor_queue
 import cursor_integration_exec
 import cursor_integration_policy as integration_policy
 import cursor_queue_ops
+import cursor_run_report
 import cursor_task_prep
 from cursor_tasks import TASKS, CursorTask, activate, registry, task_for, task_for_issue_number
 from github_ref_lease import Controller, GitHubRefStore, LeaseError, fingerprint
+from sequential_handoff import request_id_for_issue
 
 REJECT_OPERATION = "cursor-lease-reject"
 # Owner-free diagnostics job (ai-eng-cursor-api-probe.yml). Distinct operation:
@@ -176,7 +179,8 @@ def _trusted_merger(queue_doc: Mapping[str, Any] | None) -> str | None:
 
 def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: CursorTask,
                    gh: Any, cursor_api: Any, queue_doc: Mapping[str, Any] | None = None,
-                   merge_transport: Any = None) -> dict[str, Any]:
+                   merge_transport: Any = None, ci_polls: int = 1, interval_s: float = 30.0,
+                   sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
     rid, agent_id = state["request_id"], state.get("agent_id")
     source, pr_url = state.get("source_issue_url"), state.get("pr_url")
     if cursor_api is None:
@@ -214,6 +218,14 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
     merger = _trusted_merger(queue_doc)
     verdict = evaluate(gh, task, pr_number=found["pr_number"], bound_head_sha=found["head_sha"],
                        trusted_merger=merger)
+    # CI usually finishes minutes after the agent; waiting here avoids idling until
+    # the next (often hours late) scheduled tick. Bounded; the head stays pinned.
+    for _ in range(ci_polls - 1):
+        if verdict["status"] != "PENDING_CI":
+            break
+        (sleep or time.sleep)(interval_s)
+        verdict = evaluate(gh, task, pr_number=found["pr_number"],
+                           bound_head_sha=found["head_sha"], trusted_merger=merger)
     merge_evidence: dict[str, Any] = {}
     report: dict[str, Any] | None = None
     if verdict["status"] == ELIGIBLE:
@@ -225,6 +237,9 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
             merged = cursor_integration_exec.merge_exact_head(
                 merge_transport, repository=task.repository, pr_number=found["pr_number"],
                 head_sha=found["head_sha"], decision=report, allowed_paths=list(task.allowed_paths))
+            if merged.get("reason") == cursor_integration_exec.OUTCOME_UNKNOWN:
+                return out("verify", "HOLD", pr=found["pr_url"], acceptance=verdict, merge=merged,
+                            reason=merged["reason"])
             if merged.get("merged") is not True:
                 return out("verify", "OWNER_ACTION", pr=found["pr_url"], acceptance=verdict,
                             integration_report=report, merge=merged, reason=merged.get("reason"),
@@ -255,7 +270,8 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
 def advance(*, store: Any, gh: Any, cursor_api: Any, ctx: Any,
             attestations: Mapping[str, bool], dispatch: Callable[..., dict[str, Any]],
             max_polls: int = 10, interval_s: float = 30.0,
-            sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
+            sleep: Callable[[float], None] | None = None,
+            ci_polls: int = 1) -> dict[str, Any]:
     controller = Controller(store)
     snap = store.read()
     state, phase = snap.state, snap.state.get("phase")
@@ -266,6 +282,13 @@ def advance(*, store: Any, gh: Any, cursor_api: Any, ctx: Any,
         return _out("observe", "OWNER_ACTION", reason="lease_not_owned_by_registered_cursor_task",
                     lease_phase=phase, owner_action="reconcile with reject")
     rid, agent_id = state["request_id"], state.get("agent_id")
+    if (phase == "RESERVED" and rid == request_id_for_issue(task.repository, task.issue)
+            and state.get("pr_url") == task.issue_url):
+        # POST happens only after the RESERVED -> DISPATCHING write succeeds, and every
+        # lease writer shares one concurrency group: this reservation was abandoned.
+        controller.transition(rid, "RESERVED", "IDLE")
+        return _out("reconcile", "RESERVATION_CANCELLED", request_id=rid,
+                    reason="abandoned_reservation_never_reached_provider")
     if phase == "DISPATCHING":
         if cursor_api is None:
             return _out("reconcile", "HOLD", reason="cursor_api_unavailable")
@@ -296,7 +319,8 @@ def advance(*, store: Any, gh: Any, cursor_api: Any, ctx: Any,
             queue_doc = None
         return step_verifying(controller=controller, state=state, task=task, gh=gh,
                               cursor_api=cursor_api, queue_doc=queue_doc,
-                              merge_transport=_merge_transport(gh))
+                              merge_transport=_merge_transport(gh), ci_polls=ci_polls,
+                              interval_s=interval_s, sleep=sleep)
     return _out("observe", "OWNER_ACTION", reason="lease_blocked", lease_phase=phase,
                 owner_action="reject after verifying the provider is quiescent")
 
@@ -362,6 +386,56 @@ def reject(*, store: Any, gh: Any, cursor_api: Any, request_id: str,
     except LeaseError as exc:  # includes RefConflict: never retried
         return _out("reject", "STOP", reason="lease_write_refused", error=str(exc))
     return _out("reject", released, request_id=request_id)
+
+
+def reconcile_queue(store: Any, gh: Any, doc: Mapping[str, Any], *,
+                    workflow_run_id: str) -> dict[str, Any] | None:
+    """Repair queue bookkeeping left behind by an interrupted run, from evidence only.
+
+    Returns None (nothing to do), a RECONCILED record, or a STOP that must end the
+    run without writing, so an unreadable fact never becomes a permanent BLOCKED.
+    Never launches and never releases or acquires the lease.
+    """
+    head = cursor_queue.next_task(doc)
+    if head is None:
+        return None
+    entry = doc["progress"][str(head.issue)]
+    snap = store.read()
+    phase = snap.state.get("phase")
+    if (entry["state"] == "PENDING" and phase != "IDLE"
+            and snap.state.get("request_id") == request_id_for_issue(head.repository, head.issue)):
+        written = cursor_queue_ops.sync_progress(store, doc, {}, workflow_run_id=workflow_run_id)
+        return None if written is None else _out("reconcile_queue", "RECONCILED",
+                                                  issue=head.issue, progress="RUNNING")
+    rid = entry["evidence"].get("request_id")
+    reader = getattr(store, "released_target", None)
+    if entry["state"] != "RUNNING" or phase != "IDLE" or not rid or reader is None:
+        return None
+    try:
+        match = PR_URL.fullmatch(str(reader(snap, rid)))
+        if not match or match.group(1) != head.repository:
+            return None  # no bound PR before release: sync_progress records BLOCKED
+        number = int(match.group(2))
+        pr = gh.get_json(f"/repos/{head.repository}/pulls/{number}")
+        verdict = evaluate(gh, head, pr_number=number,
+                           bound_head_sha=((pr or {}).get("head") or {}).get("sha"),
+                           trusted_merger=_trusted_merger(doc))
+        if verdict["status"] == "INTEGRATED":
+            state, evidence = "DONE", {"pr_number": number, "exact_head": verdict["exact_head"],
+                                       "merge_sha": verdict["merge_sha"]}
+        elif verdict["status"] == "REJECTED":
+            state, evidence = "BLOCKED", {"reason": verdict["reason"], "pr_number": number}
+        else:
+            return _out("reconcile_queue", "STOP", issue=head.issue,
+                        reason="release_reconciliation_inconclusive", acceptance=verdict)
+        cursor_queue.set_progress(store, head.issue, state,
+                                  {**evidence, "reconciled": True,
+                                   "workflow_run_id": workflow_run_id},
+                                  expected_spec_digest=doc["spec_digest"])
+    except Exception as exc:  # noqa: BLE001 - unknown => keep RUNNING, retry later
+        return _out("reconcile_queue", "STOP", issue=head.issue,
+                    reason="release_reconciliation_unavailable", error_type=type(exc).__name__)
+    return _out("reconcile_queue", "RECONCILED", issue=head.issue, progress=state, pr_number=number)
 
 
 def _live() -> tuple[Any, Any, Any] | None:
@@ -489,11 +563,14 @@ def _tick_gate_main() -> dict[str, Any]:
     try:
         store = GitHubRefStore(LEASE_REPO, gh_token, LEASE_REF)
         doc = _load_queue(store)
-        gate = cursor_batch_tick.tick_gate(doc, store.read().state)
+        lease = store.read().state
+        gate = cursor_batch_tick.tick_gate(doc, lease)
     except Exception as exc:  # noqa: BLE001 - any doubt => no-op
         return _out("tick-gate", "NOOP", reason="queue_or_lease_unreadable", act=False,
                     detail=type(exc).__name__)
-    return _out("tick-gate", "ACT" if gate["act"] else "NOOP", **gate)
+    result = _out("tick-gate", "ACT" if gate["act"] else "NOOP", **gate)
+    cursor_run_report.emit(result, doc=doc, lease=lease)
+    return result
 
 
 def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
@@ -509,6 +586,8 @@ def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
     def dispatch(lease_state: Mapping[str, Any]) -> dict[str, Any]:
         if context is not None:  # bounded-batch tick: re-gated from the live queue each time
             ctx = context(lease_state)
+            if isinstance(ctx, dict):  # the gate's own reason, e.g. queue_complete
+                return ctx
         else:
             ctx = readonly_context_from_env() if readonly else protected_context_from_env()
         task = task_for_context(ctx)
@@ -533,9 +612,10 @@ def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
             if task.issue == 220:
                 return live_preflight()
             facts = collected.get("observed_facts") or {}
-            ok = collected.get("status") == "OBSERVED" and facts.get("issue_state") == "open"
+            if collected.get("status") != "OBSERVED":
+                return {"decision": "STOP", "reason": "issue_evidence_unavailable"}
             return {"decision": "STOP", "reason": "scope_preflight_passed_but_live_gates_unverified"
-                    if ok else "issue_not_open_or_unobserved"}
+                    if facts.get("issue_state") == "open" else "issue_not_open"}
 
         def builder(*, task, main_sha, lease_state, inventory):
             del inventory  # provider evidence already enforced by the permit
@@ -646,7 +726,9 @@ def advance_until_owner_action(
         advance_once: Callable[[Callable[[Mapping[str, Any]], dict[str, Any]]], dict[str, Any]],
         dispatch: Callable[[Mapping[str, Any]], dict[str, Any]],
         continuation: bool = False,
-        after_step: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        after_step: Callable[[dict[str, Any]], None] | None = None,
+        dispatch_window_s: float | None = None, step_window_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """Chain lifecycle steps inside ONE owner-approved privileged run.
 
     ``continuation`` (queue policy ``sequential``) allows another dispatch after a
@@ -661,10 +743,15 @@ def advance_until_owner_action(
     if type(max_steps) is not int or not 1 <= max_steps <= MAX_STEPS_PER_RUN:
         return _out("advance", "STOP", reason="invalid_step_budget")
     dispatched: list[bool] = []
+    started = clock()
 
     def dispatch_once(state: Mapping[str, Any]) -> dict[str, Any]:
         if dispatched and not continuation:
             return {"decision": "STOP", "reason": "one_dispatch_per_run",
+                    "cursor_post_attempted": False}
+        if dispatch_window_s is not None and clock() - started > dispatch_window_s:
+            # A job killed mid-dispatch strands the lease; start it in a fresh run.
+            return {"decision": "STOP", "reason": "run_time_budget_insufficient_for_dispatch",
                     "cursor_post_attempted": False}
         dispatched.append(True)
         return dispatch(state)
@@ -679,6 +766,9 @@ def advance_until_owner_action(
                       "reason": result.get("reason")
                       or (result.get("result") or {}).get("reason")})
         if not _progressing(result, continuation=continuation):
+            break
+        if step_window_s is not None and clock() - started > step_window_s:
+            result = {**result, "stopped_by": "run_time_budget"}
             break
     return {**result, "lifecycle_steps": trail}
 
@@ -709,6 +799,17 @@ def _submit_main(store: Any, gh: Any, args: Any) -> dict[str, Any]:
     except (LeaseError, ValueError, TypeError) as exc:
         return _out("queue", "STOP", reason="queue_change_refused", detail=str(exc))
     return _out("queue", "QUEUE_WRITTEN", queue=_queue_summary(doc))
+
+
+def _report(result: Mapping[str, Any], store: Any, doc: Mapping[str, Any] | None,
+            started: float) -> None:
+    """Operator summary on stderr and the Actions step summary; stdout is unchanged."""
+    try:
+        lease = store.read().state
+    except Exception:  # noqa: BLE001 - reporting never changes an outcome
+        lease = None
+    cursor_run_report.emit(result, doc=doc, lease=lease,
+                           duration_ms=int((time.monotonic() - started) * 1000))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -770,6 +871,7 @@ def main(argv: list[str] | None = None) -> int:
         result = _out(args.action, "STOP", reason="queue_unreadable_or_invalid", detail=str(exc))
         print(json.dumps(result, sort_keys=True, default=str))
         return 3
+    started = time.monotonic()
     box = {"doc": doc}  # live view: refreshed after every step, never trusted stale
     run_id_env = os.environ.get("GITHUB_RUN_ID", "")
 
@@ -781,6 +883,7 @@ def main(argv: list[str] | None = None) -> int:
             box["doc"] = _load_queue(store)
         except LeaseError as exc:
             step_result["queue_progress_error"] = str(exc)
+            box["persist_failed"] = True
             raise
 
     tick_ctx = None
@@ -793,7 +896,9 @@ def main(argv: list[str] | None = None) -> int:
         tick_ctx = cursor_batch_tick.batch_context(doc, gate) if gate["act"] else None
         args.bootstrap, args.previous_pr = False, None
         if tick_ctx is None:
-            print(json.dumps(_out("tick", "NOOP", **gate), sort_keys=True))
+            noop = _out("tick", "NOOP", **gate)
+            _report(noop, store, box["doc"], started)
+            print(json.dumps(noop, sort_keys=True))
             return 0
         os.environ["AI_ENG_OWNER_GO_ISSUE"] = str(gate["issue"])
     tick_context = None
@@ -806,7 +911,8 @@ def main(argv: list[str] | None = None) -> int:
             if g.get("act") and g.get("mode") == "dispatch":
                 os.environ["AI_ENG_OWNER_GO_ISSUE"] = str(g["issue"])
                 return cursor_batch_tick.batch_context(live, g)
-            return None
+            return {"decision": "STOP", "reason": g.get("reason") or g.get("mode"),
+                    "issue": g.get("issue"), "cursor_post_attempted": False}
     if args.action in ("advance", "tick"):
         ctx = tick_ctx if args.action == "tick" else protected_context_from_env()
         if ctx is None:
@@ -814,23 +920,41 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sequential = (doc is not None
                           and doc["spec"]["policy"]["continuation"] == "sequential")
+            tick = args.action == "tick"
             try:
-                result = advance_until_owner_action(
-                    max_steps=args.max_steps,
-                    advance_once=lambda once: advance(
-                        store=store, gh=gh, cursor_api=cursor_api, ctx=ctx,
-                        attestations=attestations_from_env(), dispatch=once,
-                        max_polls=args.max_polls),
-                    dispatch=_live_dispatch(gh, cursor_api, bootstrap=args.bootstrap,
-                                            previous_pr=args.previous_pr,
-                                            queue_doc=lambda: box["doc"],
-                                            context=tick_context),
-                    continuation=sequential, after_step=record)
+                repaired = None
+                if box["doc"] is not None:
+                    repaired = reconcile_queue(store, gh, box["doc"], workflow_run_id=run_id_env)
+                    if repaired is not None and repaired["outcome"] == "RECONCILED":
+                        box["doc"] = _load_queue(store)
+                if repaired is not None and repaired["outcome"] == "STOP":
+                    result = repaired
+                else:
+                    result = advance_until_owner_action(
+                        max_steps=args.max_steps,
+                        advance_once=lambda once: advance(
+                            store=store, gh=gh, cursor_api=cursor_api, ctx=ctx,
+                            attestations=attestations_from_env(), dispatch=once,
+                            max_polls=args.max_polls, ci_polls=args.max_polls),
+                        dispatch=_live_dispatch(gh, cursor_api, bootstrap=args.bootstrap,
+                                                previous_pr=args.previous_pr,
+                                                queue_doc=lambda: box["doc"],
+                                                context=tick_context),
+                        continuation=sequential, after_step=record,
+                        # Job limits: 25 min (tick) and 50 min (owner delivery).
+                        dispatch_window_s=720 if tick else 1800,
+                        step_window_s=1020 if tick else 2400)
+                    if repaired is not None:
+                        result = {**result, "queue_reconciliation": repaired}
             except LeaseError as exc:
-                # Progress could not be persisted: stop with the recoverable evidence
-                # already in the lease and queue; never dispatch on a stale view.
-                result = _out("advance", "STOP", reason="queue_progress_persist_failed",
-                              detail=str(exc))
+                # The lease and queue hold the recoverable evidence; never dispatch stale.
+                result = _out("advance", "STOP", detail=str(exc),
+                              reason="queue_progress_persist_failed" if box.get("persist_failed")
+                              else "lease_operation_failed")
+            except Exception as exc:  # noqa: BLE001 - always end with a structured outcome
+                # Type only: messages may carry provider content. A POST may have happened.
+                result = _out("advance", "STOP", reason="unhandled_error",
+                              error_type=type(exc).__name__, provider_outcome_known=False)
     else:
         result = reject(store=store, gh=gh, cursor_api=cursor_api, request_id=args.request_id,
                         expected_lease_sha=args.expected_lease_sha, pr_url=args.pr_url,
@@ -843,6 +967,7 @@ def main(argv: list[str] | None = None) -> int:
                                            workflow_run_id=run_id_env)
         except LeaseError as exc:
             result = {**result, "queue_progress_error": str(exc)}
+    _report(result, store, box["doc"], started)
     print(json.dumps(result, sort_keys=True, default=str))
     return 0 if result.get("outcome") not in ("STOP",) else 3
 
