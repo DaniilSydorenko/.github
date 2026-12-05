@@ -324,32 +324,46 @@ class GitHubRefStore:
         check_state(state)
         return Snapshot(sha, tree, state)
 
+    def _state_commit(self, sha: str) -> tuple[dict[str, Any], str, str | None] | None:
+        """(state, tree, single parent) of one lease commit, or None if unverifiable."""
+        commit = self._call("GET", "/git/commits/" + sha)
+        if not isinstance(commit, dict):
+            return None
+        msg, tree, parents = commit.get("message"), commit.get("tree"), commit.get("parents")
+        if not isinstance(msg, str) or not msg.startswith(PREFIX) or not isinstance(tree, dict):
+            return None
+        try:
+            state = json.loads(msg[len(PREFIX):])
+            check_state(state)
+        except (ValueError, TypeError, LeaseError):
+            return None
+        parent = None
+        if (isinstance(parents, list) and len(parents) == 1 and isinstance(parents[0], dict)
+                and SHA.fullmatch(str(parents[0].get("sha")))):
+            parent = parents[0]["sha"]
+        return state, str(tree.get("sha")), parent
+
     def _history(self, observed: Snapshot) -> Iterator[tuple[dict[str, Any], str]]:
         """(state, tree) of each ancestor of ``observed``, newest first, bounded.
 
-        Stops silently at anything unverifiable: a merge, a foreign message, an
-        invalid state or a revision gap. Callers must treat exhaustion as "unproven".
+        Stops silently at anything unverifiable: a snapshot that differs from its own
+        commit, a root or merge commit, a foreign message, an invalid state or a
+        revision gap. Callers must treat exhaustion as "unproven". Transport errors
+        raise LeaseError.
         """
-        commit = self._call("GET", "/git/commits/" + observed.sha)
-        revision = observed.state["revision"]
+        found = self._state_commit(observed.sha)
+        if found is None or found[0] != observed.state or found[1] != observed.tree:
+            return
+        revision, parent = observed.state["revision"], found[2]
         for _ in range(MAX_HISTORY_WALK):
-            parents = commit.get("parents")
-            if (not isinstance(parents, list) or len(parents) != 1
-                    or not SHA.fullmatch(str(parents[0].get("sha")))):
+            if parent is None:
                 return
-            commit = self._call("GET", "/git/commits/" + parents[0]["sha"])
-            msg = commit.get("message", "")
-            if not isinstance(msg, str) or not msg.startswith(PREFIX):
-                return
-            try:
-                state = json.loads(msg[len(PREFIX):])
-                check_state(state)
-            except (ValueError, TypeError, LeaseError):
-                return
+            found = self._state_commit(parent)
             revision -= 1
-            if state["revision"] != revision:
+            if found is None or found[0]["revision"] != revision:
                 return
-            yield state, commit.get("tree", {}).get("sha")
+            state, tree, parent = found
+            yield state, tree
 
     def proves_cancelled_reservation(self, observed: Snapshot, request_id: str,
                                      pr_url: str) -> bool:

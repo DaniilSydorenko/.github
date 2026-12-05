@@ -23,14 +23,18 @@ RULES = (
      r"cursor_create_result_unknown|returned_unknown_identity|lease_write_unknown|"
      r"lease_transition_unknown|unhandled_error|provider_identity_mismatch|"
      r"run_not_found_for_recorded|agent_without_verifiable_run|merge_not_verified"),
+    ("COMPLETED", r"REJECTED_RELEASED|ALREADY_RELEASED|QUEUE_WRITTEN"),
     ("SECURITY_STOP",
      r"merged_by_non_owner|head_moved|out_of_scope|scope_violation|foreign_repository|"
      r"fork_or_other|context_missing_or_untrusted|ref_audit_failed|"
+     r"untrusted_trigger|authorization_not_owner_reviewed|queue_invalid|"
+     r"release_reconciliation_mismatch|"
      r"lease_ref_exclusive|writer_credential|merged_without_green"),
     ("RETRYABLE",
      r"RESERVATION_CANCELLED|after_reservation|provider_or_ref_changed|inventory_not_clear|evidence_unavailable|"
      r"preflight_unavailable|sha_unavailable|lease_state_unreadable|merge_outcome_unknown|"
-     r"release_reconciliation|starting_sha_unverifiable|lease_operation_failed|"
+     r"release_reconciliation_(inconclusive|unavailable)|github_read_unavailable|"
+     r"queue_unreadable_during|starting_sha_unverifiable|lease_operation_failed|"
      r"progress_persist_failed|queue_or_lease_unreadable|time_budget"),
     ("WAITING",
      r"required_ci_pending|queue_paused|agent_busy|lease_busy|provider_run_active|"
@@ -38,7 +42,10 @@ RULES = (
     ("COMPLETED", r"queue_complete"),
     ("OWNER_ACTION_REQUIRED",
      r"OWNER_ACTION|BLOCKED|INTEGRATION_READY|already_consumed|queue_stopped|launch_limit|"
-     r"finance_or_scope_proof|activation_not_enabled|not_batch_authorized"),
+     r"finance_or_scope_proof|activation_not_enabled|not_batch_authorized|"
+     r"queue_head_blocked|queue_head_running|task_is_not_queue_head|dependency_not_done|"
+     r"lease_not_held|active_run_without_progress|competing_open_prs|not_descended|"
+     r"multiple_candidate|release_history_unproven|without_verified_head"),
     ("WAITING", r"^HOLD|NOOP"),
     ("READY", r"^ACT|STARTED|RUNNING|VERIFYING|RECONCILED"),
 )
@@ -101,6 +108,16 @@ def build(result: Mapping[str, Any], *, doc: Mapping[str, Any] | None,
     attempted = inner.get("cursor_post_attempted", result.get("cursor_post_attempted"))
     if any(s.get("reason") == "single_new_issue_run_created" for s in trail):
         attempted = True  # this run launched, whatever its last step was
+    expires = _map(spec.get("policy")).get("expires_at")
+    try:
+        left = int((datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        left = None
+    known = inner.get("provider_outcome_known", result.get("provider_outcome_known"))
+    if known is None and category == "AMBIGUOUS_EXTERNAL_STATE":
+        known = False
+    repair = _map(result.get("queue_reconciliation"))
     event = {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "severity": "warning" if category in OWNER else "info",
@@ -113,7 +130,10 @@ def build(result: Mapping[str, Any], *, doc: Mapping[str, Any] | None,
         "tasks_remaining": len(states) - states.count("DONE") if tasks else None,
         "launches_remaining": (spec["max_launches"] - sum(s != "PENDING" for s in states))
         if tasks else None,
-        "authorization_expires_at": _map(spec.get("policy")).get("expires_at"),
+        "authorization_expires_at": expires,
+        "authorization_seconds_remaining": None if left is None else max(left, 0),
+        "queue_reconciliation": None if not repair else
+        f"{repair.get('progress')} {repair.get('reason') or ''}".strip(),
         "queue_control": _map(_map(doc).get("control")).get("state"),
         "lifecycle_stage": result.get("step"), "lease_phase": lease.get("phase"),
         "lease_revision": lease.get("revision"),
@@ -128,8 +148,7 @@ def build(result: Mapping[str, Any], *, doc: Mapping[str, Any] | None,
         "task_delivered": any(s.get("outcome") == "RELEASED" for s in trail)
         or result.get("outcome") == "RELEASED",
         "provider_post_attempted": attempted,
-        "provider_outcome_known": inner.get("provider_outcome_known",
-                                            result.get("provider_outcome_known")),
+        "provider_outcome_known": known,
         "provider_run_id": inner.get("run_id") or lease.get("run_id"),
         "pr_number": int(pr.group(1)) if pr else result.get("pr_number"),
         "ci_status_all_required_checks": acceptance.get("ci"),
@@ -173,4 +192,7 @@ def emit(result: Mapping[str, Any], *, doc: Mapping[str, Any] | None,
             with open(path, "a", encoding="utf-8") as handle:
                 handle.write(markdown(event))
     except Exception as exc:  # noqa: BLE001
-        print("AI_ENG_EVENT_UNAVAILABLE " + type(exc).__name__, file=out)
+        try:
+            print("AI_ENG_EVENT_UNAVAILABLE " + type(exc).__name__, file=out)
+        except Exception:  # noqa: BLE001 - even a closed stream changes nothing
+            pass

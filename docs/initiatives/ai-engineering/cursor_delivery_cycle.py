@@ -20,6 +20,7 @@ import json
 import os
 import sys
 import time
+from http.client import HTTPException
 from typing import Any, Callable, Mapping
 
 from cursor_acceptance import ELIGIBLE, evaluate
@@ -40,9 +41,10 @@ import cursor_integration_policy as integration_policy
 import cursor_queue_ops
 import cursor_run_report
 import cursor_task_prep
-from cursor_tasks import TASKS, CursorTask, activate, registry, task_for, task_for_issue_number
+from cursor_tasks import OWNER, TASKS, CursorTask, activate, registry, task_for, task_for_issue_number
 from github_ref_lease import Controller, GitHubRefStore, LeaseError, fingerprint
 from sequential_handoff import request_id_for_issue
+from trusted_github_evidence import GitHubHTTPError
 
 REJECT_OPERATION = "cursor-lease-reject"
 # Owner-free diagnostics job (ai-eng-cursor-api-probe.yml). Distinct operation:
@@ -177,6 +179,11 @@ def _trusted_merger(queue_doc: Mapping[str, Any] | None) -> str | None:
     return actor if actor and policy.get("integration") == "low_risk_auto" else None
 
 
+def _tracked(queue_doc: Mapping[str, Any] | None, task: CursorTask) -> Mapping[str, Any] | None:
+    """Progress entry of the leased task in the owner queue, if the queue tracks it."""
+    return ((queue_doc or {}).get("progress") or {}).get(str(task.issue))
+
+
 def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: CursorTask,
                    gh: Any, cursor_api: Any, queue_doc: Mapping[str, Any] | None = None,
                    merge_transport: Any = None, ci_polls: int = 1, interval_s: float = 30.0,
@@ -212,10 +219,27 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
                     owner_action="reject with pr_url = " + str(pr_url))
     if found["decision"] != "BIND":
         return out("verify", "HOLD", reason=found["reason"], detail=found)
+    entry = _tracked(queue_doc, task)
+    unpinned = None  # why the engine itself may not accept or merge this head
+    if entry is not None:
+        if entry["state"] != "RUNNING":
+            return out("verify", "HOLD", reason="queue_progress_not_running")
+        pin = entry["evidence"]
+        if "bound_head" not in pin:
+            if pr_url == source:  # first verification: persist BEFORE binding the lease
+                cursor_queue.record_running_facts(
+                    controller.store, task.issue,
+                    {"bound_pr": found["pr_number"], "bound_head": found["head_sha"]},
+                    expected_spec_digest=queue_doc["spec_digest"])
+            else:
+                unpinned = "bound_head_evidence_missing"
+        elif (pin.get("bound_pr"), pin["bound_head"]) != (found["pr_number"], found["head_sha"]):
+            unpinned = "pr_head_moved_after_binding"
     if pr_url == source:
         controller.bind_generated_pr(rid, expected_issue_url=source,
                                      generated_pr_url=found["pr_url"])
-    merger = _trusted_merger(queue_doc)
+    # Without the pinned head only the owner's own merge is a decision about this head.
+    merger = None if unpinned else _trusted_merger(queue_doc)
     verdict = evaluate(gh, task, pr_number=found["pr_number"], bound_head_sha=found["head_sha"],
                        trusted_merger=merger)
     # CI usually finishes minutes after the agent; waiting here avoids idling until
@@ -226,6 +250,11 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
         (sleep or time.sleep)(interval_s)
         verdict = evaluate(gh, task, pr_number=found["pr_number"],
                            bound_head_sha=found["head_sha"], trusted_merger=merger)
+    if unpinned and verdict["status"] != "INTEGRATED":
+        return out("verify", "OWNER_ACTION", pr=found["pr_url"], acceptance=verdict,
+                    reason=unpinned,
+                    owner_action="review the current head and merge it yourself, "
+                                 "or close the PR and run reject")
     merge_evidence: dict[str, Any] = {}
     report: dict[str, Any] | None = None
     if verdict["status"] == ELIGIBLE:
@@ -252,6 +281,11 @@ def step_verifying(*, controller: Controller, state: Mapping[str, Any], task: Cu
                             owner_action="verify the merge manually; the lease is kept")
             verdict, merge_evidence = after, {"merge": merged}
     if verdict["status"] == "INTEGRATED":
+        if entry is not None:  # what was accepted must survive an interrupted release
+            cursor_queue.record_running_facts(
+                controller.store, task.issue,
+                {"verified_head": verdict["exact_head"], "verified_merge_sha": verdict["merge_sha"]},
+                expected_spec_digest=queue_doc["spec_digest"])
         controller.release_verified(rid, provider_terminal=True, integration_accepted=True,
                                     manual_approval=True)
         return out("verify", "RELEASED", pr=found["pr_url"], acceptance=verdict, **merge_evidence,
@@ -315,12 +349,18 @@ def advance(*, store: Any, gh: Any, cursor_api: Any, ctx: Any,
     if phase == "VERIFYING":
         try:
             queue_doc = cursor_queue.load(store, snap)
-        except Exception:  # noqa: BLE001 - report-only context; absent => owner required
-            queue_doc = None
-        return step_verifying(controller=controller, state=state, task=task, gh=gh,
-                              cursor_api=cursor_api, queue_doc=queue_doc,
-                              merge_transport=_merge_transport(gh), ci_polls=ci_polls,
-                              interval_s=interval_s, sleep=sleep)
+        except Exception as exc:  # noqa: BLE001 - never verify without the pinned evidence
+            return _out("verify", "HOLD", reason="queue_unreadable_during_verification",
+                        error_type=type(exc).__name__)
+        try:
+            return step_verifying(controller=controller, state=state, task=task, gh=gh,
+                                  cursor_api=cursor_api, queue_doc=queue_doc,
+                                  merge_transport=_merge_transport(gh), ci_polls=ci_polls,
+                                  interval_s=interval_s, sleep=sleep)
+        except (GitHubHTTPError, HTTPException, OSError) as exc:
+            # Every write above is CAS and re-derived from GitHub on the next run.
+            return _out("verify", "HOLD", reason="github_read_unavailable",
+                        error_type=type(exc).__name__)
     return _out("observe", "OWNER_ACTION", reason="lease_blocked", lease_phase=phase,
                 owner_action="reject after verifying the provider is quiescent")
 
@@ -407,35 +447,54 @@ def reconcile_queue(store: Any, gh: Any, doc: Mapping[str, Any], *,
         written = cursor_queue_ops.sync_progress(store, doc, {}, workflow_run_id=workflow_run_id)
         return None if written is None else _out("reconcile_queue", "RECONCILED",
                                                   issue=head.issue, progress="RUNNING")
-    rid = entry["evidence"].get("request_id")
+    evidence = entry["evidence"]
+    rid = evidence.get("request_id")
     reader = getattr(store, "released_target", None)
     if entry["state"] != "RUNNING" or phase != "IDLE" or not rid or reader is None:
         return None
+
+    def record(state: str, facts: Mapping[str, Any]) -> dict[str, Any]:
+        cursor_queue.set_progress(store, head.issue, state,
+                                  {**facts, "reconciled": True, "workflow_run_id": workflow_run_id},
+                                  expected_spec_digest=doc["spec_digest"])
+        return _out("reconcile_queue", "RECONCILED", issue=head.issue, progress=state,
+                    reason=facts.get("reason"), pr_number=facts.get("pr_number"))
+
     try:
-        match = PR_URL.fullmatch(str(reader(snap, rid)))
-        if not match or match.group(1) != head.repository:
-            return None  # no bound PR before release: sync_progress records BLOCKED
-        number = int(match.group(2))
-        pr = gh.get_json(f"/repos/{head.repository}/pulls/{number}")
-        verdict = evaluate(gh, head, pr_number=number,
-                           bound_head_sha=((pr or {}).get("head") or {}).get("sha"),
+        # Unreadable history raises (retry later); readable history that proves
+        # nothing is final, because the protected chain is immutable.
+        target = reader(snap, rid)
+        if target is None:
+            return record("BLOCKED", {"reason": "release_history_unproven", "request_id": rid})
+        if "/issues/" in target:
+            return None  # released without any PR: sync_progress records BLOCKED
+        match = PR_URL.fullmatch(target)
+        number = int(match.group(2)) if match else None
+        accepted, merge_sha = evidence.get("verified_head"), evidence.get("verified_merge_sha")
+        if (match is None or match.group(1) != head.repository or not accepted or not merge_sha
+                or evidence.get("bound_pr") != number):
+            # Never rebuild the accepted head from what the PR shows today.
+            return record("BLOCKED", {"reason": "released_without_verified_head_evidence",
+                                      "pr_number": number})
+        verdict = evaluate(gh, head, pr_number=number, bound_head_sha=accepted,
                            trusted_merger=_trusted_merger(doc))
         if verdict["status"] == "INTEGRATED":
-            state, evidence = "DONE", {"pr_number": number, "exact_head": verdict["exact_head"],
-                                       "merge_sha": verdict["merge_sha"]}
-        elif verdict["status"] == "REJECTED":
-            state, evidence = "BLOCKED", {"reason": verdict["reason"], "pr_number": number}
-        else:
-            return _out("reconcile_queue", "STOP", issue=head.issue,
-                        reason="release_reconciliation_inconclusive", acceptance=verdict)
-        cursor_queue.set_progress(store, head.issue, state,
-                                  {**evidence, "reconciled": True,
-                                   "workflow_run_id": workflow_run_id},
-                                  expected_spec_digest=doc["spec_digest"])
+            if (verdict["merge_sha"] != merge_sha
+                    or (accepted != evidence.get("bound_head") and verdict["merged_by"] != OWNER)):
+                return record("BLOCKED", {"reason": "release_reconciliation_mismatch",
+                                          "pr_number": number})
+            return record("DONE", {"pr_number": number, "exact_head": accepted,
+                                   "merge_sha": merge_sha})
+        if verdict["reason"] in ("pr_head_moved_after_binding", "pr_closed_without_merge",
+                                 "pr_scope_violation"):
+            return record("BLOCKED", {"reason": "release_reconciliation_mismatch",
+                                      "pr_number": number})
+        # Includes merged_by_non_owner: this workflow may simply not know the merge actor.
+        return _out("reconcile_queue", "STOP", issue=head.issue,
+                    reason="release_reconciliation_inconclusive", acceptance=verdict)
     except Exception as exc:  # noqa: BLE001 - unknown => keep RUNNING, retry later
         return _out("reconcile_queue", "STOP", issue=head.issue,
                     reason="release_reconciliation_unavailable", error_type=type(exc).__name__)
-    return _out("reconcile_queue", "RECONCILED", issue=head.issue, progress=state, pr_number=number)
 
 
 def _live() -> tuple[Any, Any, Any] | None:
@@ -566,8 +625,10 @@ def _tick_gate_main() -> dict[str, Any]:
         lease = store.read().state
         gate = cursor_batch_tick.tick_gate(doc, lease)
     except Exception as exc:  # noqa: BLE001 - any doubt => no-op
-        return _out("tick-gate", "NOOP", reason="queue_or_lease_unreadable", act=False,
+        noop = _out("tick-gate", "NOOP", reason="queue_or_lease_unreadable", act=False,
                     detail=type(exc).__name__)
+        cursor_run_report.emit(noop, doc=None, lease=None)
+        return noop
     result = _out("tick-gate", "ACT" if gate["act"] else "NOOP", **gate)
     cursor_run_report.emit(result, doc=doc, lease=lease)
     return result
@@ -858,17 +919,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result.get("outcome") in ("PREPARED", "NEEDS_OWNER") else 3
     live = _live()
     if live is None:
-        print(json.dumps(_out("setup", "STOP", reason="github_tokens_missing"), sort_keys=True))
+        missing = _out("setup", "STOP", reason="github_tokens_missing")
+        cursor_run_report.emit(missing, doc=None, lease=None)
+        print(json.dumps(missing, sort_keys=True))
         return 3
     store, gh, cursor_api = live
     if args.action in ("submit-queue", "reorder-queue", "control-queue"):
         result = _submit_main(store, gh, args)
+        _report(result, store, None, time.monotonic())
         print(json.dumps(result, sort_keys=True, default=str))
         return 0 if result.get("outcome") == "QUEUE_WRITTEN" else 3
     try:
         doc = _load_queue(store)
     except LeaseError as exc:
         result = _out(args.action, "STOP", reason="queue_unreadable_or_invalid", detail=str(exc))
+        cursor_run_report.emit(result, doc=None, lease=None)
         print(json.dumps(result, sort_keys=True, default=str))
         return 3
     started = time.monotonic()
