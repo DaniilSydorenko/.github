@@ -1,12 +1,22 @@
 # AI Engineering Ecosystem — Nine-Phase Roadmap v2
 
 **Status:** OWNER RESEARCH INITIATIVE / NON-ENFORCING / PILOTS 01–03 ACCEPTED / EXECUTION READINESS UNPROVEN  
-**As of:** 2026-11-28. Operational completion in progress; the canonical status table is [DELIVERY_PLAN_164.md § Operational completion checklist](DELIVERY_PLAN_164.md#operational-completion-checklist). Everything below the first dated section is **history**. Earlier dated sections below are preserved history.  
+**As of:** 2026-12-05. Operational completion in progress; the canonical status table is [DELIVERY_PLAN_164.md § Operational completion checklist](DELIVERY_PLAN_164.md#operational-completion-checklist). Everything below the first dated section is **history**. Earlier dated sections below are preserved history.  
 **Owner:** Daniil (personal engineering initiative; not GitHub HQ or a scheduled Autopilot worker)  
 **Canonical strategy for this initiative only:** this file. Product, GitHub HQ, Control Plane, and worker roadmaps keep their own authorities.  
 **Related:** [Operating Rules](OPERATING_RULES.md) · [Budget & Measurement](BUDGET_AND_MEASUREMENT.md)
 
-## 2026-11-28 — Operational completion started (current)
+## 2026-12-05 — Engine-first operational acceptance (current)
+
+Owner priority: finish and prove the engine before UI work. No new architecture or parallel executors. The original five-issue LADVERO acceptance remains the production milestone.
+
+- Haversine queue `haversine-acceptance-001`: #237 and #238 DONE, PRs #241 and #242 merged by the dedicated Merge App. #261 fixed sequential handoff and was live-proven by run 47543355525.
+- #239 PENDING: run 47543355525 stopped before provider POST with `provider_or_ref_changed_after_lease`. Lease IDLE r62; request fingerprint already consumed. Do not retry blindly or remove replay history. Fix pre-POST reservation recovery with regression coverage and reconcile the existing request safely.
+- Next: prove #239, verify queue completion and lease/replay evidence, then private control-plane cutover and bounded LADVERO acceptance. Verify scheduled execution separately; manual ticks do not prove cron.
+- UI (#233) deferred until engine acceptance. Keep existing controls; no additional provider, database or orchestration architecture.
+- Owner actions: only concrete credential/cutover decisions and new bounded paid authorization. Engineering: code, tests, CI, evidence and documentation. No claim of production readiness until live acceptance.
+
+## 2026-11-28 — Operational completion started (historical)
 
 - **Frozen phases** (owner-approved roadmap): queue #226 → preparation #229 → autonomous execution #230 → merge and repair #231 → multi-repo, private control plane and latency #232 (+ #120) → control contract and UI #233 → final five-issue acceptance #234.
 - **Queue (#226):** core merged (#227). Wiring (#228) is green and waiting for the owner merge.
@@ -348,3 +358,15 @@ The following is a **decision procedure**, not a new fleet service, central queu
 - Public-safe descriptions only; no private customer/work data, credentials, billing exports or raw usage/account identifiers in this public repository.
 
 **Change discipline:** Update this initiative file only on a meaningful acceptance or owner decision, in a small reviewed PR. This v2 revision is a strategy proposal until accepted on HQ main; it cannot update any domain roadmap. No hourly polling, PR-count reports, percentage churn or self-generating governance tasks.
+
+## 2026-12-05 — Independent stabilization audit and integration plan
+
+Claude Code reported F1–F12 (four P0, eight P1); see PRs #265 and #266. These are proposed fixes, not live acceptance evidence. #264 failed on test syntax; coordinating engineer corrected it in 7c5ee074, CI pending. #239 remains PENDING; authorization expires 2026-12-06T00:50:47Z. Do not mutate queue or replay history to unblock it.
+
+Integration order: review and green #264, review #265 and verify combined main CI, then manually tick the existing authorized queue. Review #266 separately before production acceptance; in particular prove recovery history, singleton ownership, original bound exact-head evidence during post-merge reconciliation, and bounded time/retry behavior. No additional paid launches outside authorization. Haversine 3/3 and five-task LADVERO live acceptance remain mandatory; UI deferred.
+
+Audit limitations: original provider/ref failure not proven; provider scans grow with unarchived agents; ambiguous DISPATCHING without agent remains fail-closed; startingRef omission can HOLD; cron cadence not proven; pending-CI wait lacks dedicated test. Combined offline incident replay reported passing by Claude, not independently reproduced by coordinator. #265 adds GET-only retry, diagnostics and final authorization check. #266 adds crash recovery and structured summaries. Neither is yet integrated at this checkpoint.
+
+### Integration checkpoint
+
+#264 merged at `2636b01c9a2f41bbf064db23fe92f77cbbc80727` after corrected offline CI. #265 merged at `f38603bd0951e32e689896e3046162b7b4864113` after green PR CI; combined main source verified to retain replay proof, final authorization gate and diagnostics. Combined main CI and live acceptance remain pending. Queue revision 7 unchanged, #237/#238 DONE, #239 PENDING. #266 remains under independent security review.

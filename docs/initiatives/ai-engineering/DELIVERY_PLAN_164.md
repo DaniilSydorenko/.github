@@ -5,6 +5,18 @@ Current objective: accept one managed Cursor task end to end (Haversine #220 →
 
 ## Operational completion checklist
 
+## 2026-12-05 — Engine-first operational acceptance (current)
+
+Owner priority: finish and prove the engine before UI work. No new architecture or parallel executors. The original five-issue LADVERO acceptance remains the production milestone.
+
+- Haversine queue `haversine-acceptance-001`: #237 and #238 DONE, PRs #241 and #242 merged by the dedicated Merge App. #261 fixed sequential handoff and was live-proven by run 47543355525.
+- #239 PENDING: run 47543355525 stopped before provider POST with `provider_or_ref_changed_after_lease`. Lease IDLE r62; request fingerprint already consumed. Do not retry blindly or remove replay history. Fix pre-POST reservation recovery with regression coverage and reconcile the existing request safely.
+- Next: prove #239, verify queue completion and lease/replay evidence, then private control-plane cutover and bounded LADVERO acceptance. Verify scheduled execution separately; manual ticks do not prove cron.
+- UI (#233) deferred until engine acceptance. Keep existing controls; no additional provider, database or orchestration architecture.
+- Owner actions: only concrete credential/cutover decisions and new bounded paid authorization. Engineering: code, tests, CI, evidence and documentation. No claim of production readiness until live acceptance.
+
+### Historical checklist (2026-11-28)
+
 The canonical status, kept in sync with GitHub. The [owner-approved roadmap](https://github.com/DaniilSydorenko/.github/issues/207#issuecomment-7231706196) is frozen. Operating mode: **Maximum Safe Throughput** (see `AGENTS.md`). Status legend: implemented / offline-tested / merged / live-verified / blocked / deferred.
 
 | Phase | Issue | Status (2026-11-28) | Next action |
@@ -163,3 +175,15 @@ Critical path at that time:
 Minimum evidence: current relevant HEAD, focused regression results, required CI, authenticated live security/admission/budget evidence and actual artifact. No duplicate manual audits or status-only rounds. Missing required proof is a real blocker, not a reason to invent success.
 
 Deferred at that time: generalized retry engine, additional providers, fleet orchestration, new dashboards, global rollout, #226 and further architecture work. Historical estimates and D0–D6 planning tables are superseded. Preserve existing security, privacy, cost and owner gates. See OPERATING_RULES.md delivery-first override.
+
+## 2026-12-05 — Independent stabilization audit and integration plan
+
+Claude Code reported F1–F12 (four P0, eight P1); see PRs #265 and #266. These are proposed fixes, not live acceptance evidence. #264 failed on test syntax; coordinating engineer corrected it in 7c5ee074, CI pending. #239 remains PENDING; authorization expires 2026-12-06T00:50:47Z. Do not mutate queue or replay history to unblock it.
+
+Integration order: review and green #264, review #265 and verify combined main CI, then manually tick the existing authorized queue. Review #266 separately before production acceptance; in particular prove recovery history, singleton ownership, original bound exact-head evidence during post-merge reconciliation, and bounded time/retry behavior. No additional paid launches outside authorization. Haversine 3/3 and five-task LADVERO live acceptance remain mandatory; UI deferred.
+
+Audit limitations: original provider/ref failure not proven; provider scans grow with unarchived agents; ambiguous DISPATCHING without agent remains fail-closed; startingRef omission can HOLD; cron cadence not proven; pending-CI wait lacks dedicated test. Combined offline incident replay reported passing by Claude, not independently reproduced by coordinator. #265 adds GET-only retry, diagnostics and final authorization check. #266 adds crash recovery and structured summaries. Neither is yet integrated at this checkpoint.
+
+### Integration checkpoint
+
+#264 merged at `2636b01c9a2f41bbf064db23fe92f77cbbc80727` after corrected offline CI. #265 merged at `f38603bd0951e32e689896e3046162b7b4864113` after green PR CI; combined main source verified to retain replay proof, final authorization gate and diagnostics. Combined main CI and live acceptance remain pending. Queue revision 7 unchanged, #237/#238 DONE, #239 PENDING. #266 remains under independent security review.
