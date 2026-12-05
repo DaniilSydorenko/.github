@@ -2,47 +2,32 @@
  "authorization": {
   "actor": "DaniilSydorenko",
   "environment": "ai-eng-lease-owner",
-  "spec_digest": "0496979095bf988aeb4741fe91b26db3a4655fb85a31cc245372b0731c13cb5c",
-  "workflow_run_id": "47457228464"
+  "spec_digest": "3d870a2a0e65f7af18f652b06d085cf552258db4b9e4f9ee8ff454b95b21834f",
+  "workflow_run_id": "47567551485"
  },
  "control": {
   "changed_by": {
    "action": "submit",
    "actor": "DaniilSydorenko",
-   "workflow_run_id": "47457228464"
+   "workflow_run_id": "47567551485"
   },
   "state": "ACTIVE"
  },
  "progress": {
-  "237": {
-   "evidence": {
-    "exact_head": "a9deb6a9e3df18943cbeb3ada9e9217f3d6a4c63",
-    "merge_sha": "1dbba5f292801f0e3f9f4fca688aeec71f0b46ee",
-    "pr_number": 241,
-    "workflow_run_id": "47460365324"
-   },
-   "state": "DONE"
+  "243": {
+   "evidence": {},
+   "state": "PENDING"
   },
-  "238": {
-   "evidence": {
-    "exact_head": "c97f30b8af9bbd759e318a2d66b887cde625bc1b",
-    "merge_sha": "121d209d4f8e39c3636e73405b2cb8926d46ea95",
-    "pr_number": 242,
-    "workflow_run_id": "47543355525"
-   },
-   "state": "DONE"
+  "244": {
+   "evidence": {},
+   "state": "PENDING"
   },
-  "239": {
-   "evidence": {
-    "exact_head": "45fababeb241695caa667f4ceafe916e273de640",
-    "merge_sha": "4685dd147cb22f1a11654150dde7033819485537",
-    "pr_number": 249,
-    "workflow_run_id": "47556209956"
-   },
-   "state": "DONE"
+  "245": {
+   "evidence": {},
+   "state": "PENDING"
   }
  },
- "revision": 11,
+ "revision": 12,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
@@ -52,12 +37,12 @@
   "policy": {
    "approval": "batch",
    "continuation": "sequential",
-   "expires_at": "2026-12-06T00:50:47Z",
+   "expires_at": "2026-12-06T20:50:14Z",
    "integration": "low_risk_auto",
    "max_repairs": 0,
    "risk": "low_only"
   },
-  "queue_id": "haversine-acceptance-001",
+  "queue_id": "haversine-acceptance-002",
   "repository": "DaniilSydorenko/haversine-geolocation",
   "schema": 1,
   "tasks": [
@@ -66,7 +51,7 @@
      "spec/v2-distance.spec.ts"
     ],
     "dependencies": [],
-    "issue": 237,
+    "issue": 243,
     "order": 1,
     "required_checks": [
      "Gitleaks",
@@ -78,7 +63,7 @@
      "spec/v2-nearest.spec.ts"
     ],
     "dependencies": [],
-    "issue": 238,
+    "issue": 244,
     "order": 2,
     "required_checks": [
      "Gitleaks",
@@ -90,7 +75,7 @@
      "spec/v2-units.spec.ts"
     ],
     "dependencies": [],
-    "issue": 239,
+    "issue": 245,
     "order": 3,
     "required_checks": [
      "Gitleaks",
@@ -99,5 +84,5 @@
    }
   ]
  },
- "spec_digest": "0496979095bf988aeb4741fe91b26db3a4655fb85a31cc245372b0731c13cb5c"
+ "spec_digest": "3d870a2a0e65f7af18f652b06d085cf552258db4b9e4f9ee8ff454b95b21834f"
 }
