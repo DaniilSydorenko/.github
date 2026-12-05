@@ -11,6 +11,7 @@ managed run uses an explicit BOOTSTRAP previous-step record instead.
 from __future__ import annotations
 
 import re
+import cursor_queue
 from typing import Any, Mapping
 
 from cursor_tasks import OWNER, CursorTask, queue_for
@@ -84,7 +85,9 @@ def owner_approved_at(gh: Any, repository: str, pr_number: int, head_sha: str) -
         and owner[-1].get("commit_id") == head_sha
 
 
-def previous_merge_evidence(gh: Any, task: CursorTask, pr_number: int) -> dict[str, Any]:
+def previous_merge_evidence(gh: Any, task: CursorTask, pr_number: int, *,
+                            done: Mapping[str, Any] | None = None,
+                            trusted_actor: str | None = None) -> dict[str, Any]:
     """Runtime evidence for a previous managed PR named by the owner."""
     repo = task.repository
     pr = gh.get_json(f"/repos/{repo}/pulls/{pr_number}")
@@ -101,6 +104,12 @@ def previous_merge_evidence(gh: Any, task: CursorTask, pr_number: int) -> dict[s
     ci = required_checks_state(runs, task.required_checks) if runs is not None else "UNKNOWN"
     secret = (required_checks_state(runs, ("Gitleaks",)) if runs is not None else "UNKNOWN")
     owner_merged = pr.get("merged") is True and (pr.get("merged_by") or {}).get("login") == OWNER
+    if done is not None:
+        if (done.get("pr_number") != pr_number or done.get("exact_head") != head
+                or done.get("merge_sha") != merge_sha):
+            return _stop("previous_queue_merge_identity_mismatch")
+        owner_merged = owner_merged or (pr.get("merged") is True
+            and bool(trusted_actor) and (pr.get("merged_by") or {}).get("login") == trusted_actor)
     return {
         "pr_number": pr_number,
         "state": pr.get("state"),
@@ -150,6 +159,8 @@ def build_launch_bundle(
     lease_state: Mapping[str, Any],
     owner_bootstrap_authorized: bool = False,
     previous_pr_number: int | None = None,
+    queue_doc: Mapping[str, Any] | None = None,
+    trusted_actor: str | None = None,
 ) -> dict[str, Any]:
     """Return {"preview", "handoff", "evidence_classes"} or a STOP dict."""
     if collected.get("status") != "OBSERVED" or collected.get("missing_capabilities"):
@@ -187,8 +198,31 @@ def build_launch_bundle(
 
     if previous_pr_number is not None and owner_bootstrap_authorized:
         return _stop("choose_bootstrap_or_previous_pr_not_both")
+    completed = {}
+    if queue_doc is not None:
+        cursor_queue.validate_document(queue_doc)
+        if queue_doc["spec"]["repository"] != task.repository:
+            return _stop("queue_repository_mismatch")
+        for t in queue_for(task.repository):
+            p = queue_doc["progress"][str(t.issue)]
+            if p["state"] != "DONE":
+                continue
+            evidence = p["evidence"]
+            n = evidence.get("pr_number")
+            if type(n) is not int or n <= 0:
+                return _stop("previous_queue_pr_missing")
+            proof = previous_merge_evidence(gh, t, n, done=evidence,
+                trusted_actor=trusted_actor if queue_doc["spec"]["policy"]["integration"] == "low_risk_auto" else None)
+            if (proof.get("merged") is not True or proof.get("state") != "closed"
+                    or proof.get("merge_on_default_verified") is not True
+                    or proof.get("ci") != "SUCCESS" or proof.get("secret_scan") != "SUCCESS"
+                    or proof.get("owner_merge_permission") != "granted"):
+                return _stop("previous_queue_merge_unverified", issue=t.issue)
+            completed[t.issue] = proof
+        if completed and previous_pr_number != list(completed.values())[-1]["pr_number"]:
+            return _stop("previous_queue_pr_mismatch")
     if previous_pr_number is not None:
-        previous = previous_merge_evidence(gh, task, previous_pr_number)
+        previous = list(completed.values())[-1] if completed else previous_merge_evidence(gh, task, previous_pr_number)
         if previous.get("decision") == "STOP":
             return previous
     else:
@@ -201,6 +235,10 @@ def build_launch_bundle(
         entry = _issue_entry(gh, t)
         if entry is None:
             return _stop("queue_issue_unreadable", issue=t.issue)
+        if t.issue in completed:
+            entry = {"state": "closed", "accepted": True}
+        elif queue_doc is not None and entry["accepted"]:
+            return _stop("queue_issue_closed_without_done", issue=t.issue)
         states[t.issue] = entry
     for t in queue_for(task.repository):
         deps = [{"number": d, "status": "accepted" if states.get(d, {}).get("accepted")
