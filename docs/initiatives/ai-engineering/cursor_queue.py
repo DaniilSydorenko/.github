@@ -46,6 +46,19 @@ def private_refused(repository: str) -> bool:
     return repository in PRIVATE_REPOSITORIES and not private_targets_allowed()
 
 
+def visibility_refused(repository: str, repo: Any) -> bool:
+    """True unless the live repository object shows a visibility this plane may serve.
+
+    Unknown visibility is always refused. A private repository is served only if it
+    is an allowlisted private target AND the control plane is the private one.
+    """
+    private = repo.get("private") if isinstance(repo, dict) else None
+    if private is False:
+        return False
+    return not (private is True and repository in PRIVATE_REPOSITORIES
+                and private_targets_allowed())
+
+
 # Bounded authorization policy: part of the spec, so bound to its digest and to
 # the reviewer-gated run that authorized it; mutable progress can never widen it.
 POLICY_KEYS = {"expires_at", "max_repairs", "integration", "continuation", "risk"}

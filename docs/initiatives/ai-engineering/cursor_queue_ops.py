@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 import cursor_queue as q
+import repository_policy
 from github_ref_lease import fingerprint
 from cursor_tasks import DEFAULT_MODEL, CursorTask
 from sequential_handoff import request_id_for_issue
@@ -66,7 +67,7 @@ def build_spec(gh: Any, request: Any, *, now: datetime | None = None) -> dict[st
             or not isinstance(deps, dict) or not set(deps) <= {str(n) for n in issues}):
         raise q.QueueError("allowed_paths must name exactly the queued issues")
     repo = gh.get_json(f"/repos/{repository}")
-    if not isinstance(repo, dict) or repo.get("private") is not False:
+    if q.visibility_refused(repository, repo):
         raise q.QueueError("target repository is not verifiably public")
     branch = repo.get("default_branch")
     if not isinstance(branch, str) or not branch:
@@ -96,7 +97,16 @@ def build_spec(gh: Any, request: Any, *, now: datetime | None = None) -> dict[st
                   for i, n in enumerate(issues)],
     }
     q.validate_spec(spec)
+    refused = policy_violation(spec)
+    if refused is not None:
+        raise q.QueueError(refused)
     return spec
+
+
+def policy_violation(spec: Mapping[str, Any]) -> str | None:
+    """Repository policy of this control plane (#232); mandatory for private targets."""
+    return repository_policy.violation(
+        spec, required=spec["repository"] in q.PRIVATE_REPOSITORIES)
 
 
 def policy_from_request(request: Mapping[str, Any], now: datetime | None) -> dict[str, Any]:
@@ -146,6 +156,9 @@ def dispatch_gate(doc: Mapping[str, Any], task: CursorTask,
     state = doc["progress"][str(head.issue)]["state"]
     if state != "PENDING":
         return "queue_head_" + state.lower()
+    refused = policy_violation(doc["spec"])  # re-read: a tightened policy applies at once
+    if refused is not None:
+        return refused
     launched = sum(p["state"] != "PENDING" for p in doc["progress"].values())
     if launched >= doc["spec"]["max_launches"]:
         return "queue_launch_limit_reached"

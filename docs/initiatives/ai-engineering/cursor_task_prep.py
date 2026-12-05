@@ -16,7 +16,9 @@ import posixpath
 import re
 from typing import Any
 
-from cursor_queue import ALLOWED_REPOSITORIES, QueueError, private_refused
+import repository_policy
+from cursor_queue import (ALLOWED_REPOSITORIES, PRIVATE_REPOSITORIES, QueueError,
+                          private_refused, visibility_refused)
 
 PATH_TOKEN = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.][A-Za-z0-9_./-]{0,180}\.[A-Za-z0-9]{1,6})(?![A-Za-z0-9_/-])")
 CHECKBOX = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.{3,200})$", re.MULTILINE)
@@ -106,9 +108,15 @@ def prepare(gh: Any, repository: str, issues: list[int], *, queue_id: str) -> di
             or any(type(n) is not int or n <= 0 for n in issues)):
         raise QueueError("issues must be distinct positive integers")
     repo = gh.get_json(f"/repos/{repository}")
-    if not isinstance(repo, dict) or repo.get("private") is not False:
+    if visibility_refused(repository, repo):
         # Before any further read: nothing about a private target reaches public logs.
         raise QueueError("private or unverifiable repository needs a private control plane")
+    try:
+        entry = repository_policy.load().get(repository)
+    except repository_policy.PolicyError as exc:
+        raise QueueError(str(exc)) from None
+    if entry is None and repository in PRIVATE_REPOSITORIES:
+        raise QueueError("private repository needs a reviewed repository policy")
     branch = repo.get("default_branch")
     tree = _tree(gh, repository, branch)
     open_prs = gh.get_json(f"/repos/{repository}/pulls", {"state": "open", "per_page": "100"})
@@ -131,6 +139,11 @@ def prepare(gh: Any, repository: str, issues: list[int], *, queue_id: str) -> di
         paths = sorted(set(sources) | set(tests))
         risk = "high" if any(is_high_risk(p) for p in paths) else "low"
         competing = _competing(open_prs, n)
+        forbidden = [] if entry is None else [p for p in paths
+                                              if repository_policy.denied(entry, p)]
+        if forbidden:
+            questions.append(f"#{n} touches paths the repository policy denies: "
+                             + ", ".join(forbidden))
         if not paths:
             questions.append(f"#{n} names no existing file; which files may change?")
         if competing:

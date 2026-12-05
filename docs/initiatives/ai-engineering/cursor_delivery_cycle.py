@@ -641,7 +641,7 @@ def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
                    context: Callable[[Mapping[str, Any]], Any] | None = None
                    ) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
     from cursor_protected_dispatch import _live_writers, live_main_sha
-    from openhands_issue_contract import live_preflight
+    from openhands_issue_contract import REPO as PILOT_REPOSITORY, live_preflight
     from trusted_github_evidence import collect_task_evidence
 
     def dispatch(lease_state: Mapping[str, Any]) -> dict[str, Any]:
@@ -670,7 +670,8 @@ def _live_dispatch(gh: Any, cursor_api: Any, *, bootstrap: bool,
         collected = collect_task_evidence(task.repository, task.issue, transport=gh)
 
         def preflight() -> dict[str, Any]:
-            if task.issue == 220:
+            # The pilot's own preflight: issue numbers are unique only per repository.
+            if (task.repository, task.issue) == (PILOT_REPOSITORY, 220):
                 return live_preflight()
             facts = collected.get("observed_facts") or {}
             if collected.get("status") != "OBSERVED":

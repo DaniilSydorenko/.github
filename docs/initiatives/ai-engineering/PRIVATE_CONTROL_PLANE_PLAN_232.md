@@ -1,5 +1,31 @@
 # Private control plane — minimal migration plan (#232)
 
+> **Revision 2026-12-05 supersedes the sections below** where they differ (engine copy, handover, rollback, approval gate). Older text is kept for history.
+
+## Revision 2026-12-05
+
+**Engine delivery.** The private control repository holds only workflows, a repository policy file and its own documents. Its workflows check out this engine at a reviewed, pinned `main` commit. No second copy is maintained.
+
+**Engine changes.** Private targets are served only by the private plane (`cursor_queue.visibility_refused`); unknown visibility is refused everywhere. A private target also needs an entry in the policy file named by `AI_ENG_REPOSITORY_POLICY` (`repository_policy.py`): default branch, required checks, merge policy, launch and repair limits, denied paths. The policy only narrows; it is checked at submit and again before every dispatch.
+
+**Approval gate.** Environment *required reviewers* are available for private repositories only on GitHub Enterprise ([GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). The current `ai-eng-lease-owner` reviewer approval therefore cannot be reproduced on Free, Pro or Team. Choosing a replacement is an owner decision and blocks activation; the engine does not pretend the review exists.
+
+**Handover** (`lease_handover.py`, workflow `ai-eng-lease-handover.yml`):
+
+1. Public lease `IDLE`; queue complete or stopped; no running task.
+2. Disable the public tick and delivery workflows.
+3. `freeze` with the reviewed lease commit. A `MOVED` marker makes every public lease reader stop; runs holding an older snapshot lose the non-forced ref update.
+4. Private plane `adopt` with the marker commit: same replay ledger, revision + 1, no queue copied. Safe to repeat after an interruption.
+5. Remove the public Cursor and writer credentials; revoke the old Cursor key at the provider; remove the writer App's lease bypass here.
+
+Freeze comes first, so there are never two writable leases.
+
+**Rollback.** Before `freeze`: nothing to undo. After `adopt` and before any private launch: freeze the private lease, then public `adopt`. After a private launch the return handover is **refused**: request ids are derived from repository and issue number, so publishing their hashes would disclose private issue numbers. Fix forward in the private plane instead.
+
+**Offline evidence:** `test_lease_handover.py`, `test_private_control_plane.py` (includes a real tick lifecycle under the private identity with owner merges and no merge credential). None of this is live proof.
+
+## Original plan (2026-11-28)
+
 Status: **architecture approved by the owner (2026-11-28); private repository creation approved. Credentials, secret transfer, App permission changes, live-state migration and dispatch-route switching each still need explicit owner approval of the concrete operation.**
 Proposed repository: `DaniilSydorenko/engineering-autopilot` (private). This public repository must not store or log metadata of private target repositories (issue numbers, paths, branches, PRs, SHAs, task text).
 

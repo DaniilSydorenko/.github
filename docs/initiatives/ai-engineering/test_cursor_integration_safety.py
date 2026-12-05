@@ -598,7 +598,7 @@ class LeaseWriterBoundaryTests(unittest.TestCase):
                 self.assertTrue(top_level or group.search(job), (path.name, job[:60]))
         self.assertEqual(sorted(set(writers)), [
             "ai-eng-164-protected-pilot.yml", "ai-eng-batch-tick.yml",
-            "ai-eng-cursor-delivery.yml"])
+            "ai-eng-cursor-delivery.yml", "ai-eng-lease-handover.yml"])
 
 
 class ReportTests(Merging):
