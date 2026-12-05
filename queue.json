@@ -2,49 +2,81 @@
  "authorization": {
   "actor": "DaniilSydorenko",
   "environment": "ai-eng-lease-owner",
-  "spec_digest": "10fe84d918ac93e02211c1a889ac4f64aa8e40d00497b6f65ffed8c77e12d57c",
-  "workflow_run_id": "46181346461"
+  "spec_digest": "0496979095bf988aeb4741fe91b26db3a4655fb85a31cc245372b0731c13cb5c",
+  "workflow_run_id": "47457228464"
  },
  "control": {
   "changed_by": {
-   "action": "stop",
+   "action": "submit",
    "actor": "DaniilSydorenko",
-   "workflow_run_id": "46182032360"
+   "workflow_run_id": "47457228464"
   },
-  "state": "STOPPED"
+  "state": "ACTIVE"
  },
  "progress": {
-  "232": {
+  "237": {
+   "evidence": {},
+   "state": "PENDING"
+  },
+  "238": {
+   "evidence": {},
+   "state": "PENDING"
+  },
+  "239": {
    "evidence": {},
    "state": "PENDING"
   }
  },
- "revision": 2,
+ "revision": 3,
  "schema": 1,
  "spec": {
-  "accept_subagent_risk": false,
+  "accept_subagent_risk": true,
   "default_branch": "master",
-  "max_launches": 1,
+  "max_launches": 3,
   "model": "composer-2.5",
   "policy": {
-   "continuation": "single",
-   "expires_at": "2026-11-29T19:32:08Z",
-   "integration": "owner_only",
+   "approval": "batch",
+   "continuation": "sequential",
+   "expires_at": "2026-12-06T00:50:47Z",
+   "integration": "low_risk_auto",
    "max_repairs": 0,
    "risk": "low_only"
   },
-  "queue_id": "hv-batch-1",
+  "queue_id": "haversine-acceptance-001",
   "repository": "DaniilSydorenko/haversine-geolocation",
   "schema": 1,
   "tasks": [
    {
     "allowed_paths": [
-     "src/v2/nearest.ts",
+     "spec/v2-distance.spec.ts"
+    ],
+    "dependencies": [],
+    "issue": 237,
+    "order": 1,
+    "required_checks": [
+     "Gitleaks",
+     "Test and build"
+    ]
+   },
+   {
+    "allowed_paths": [
      "spec/v2-nearest.spec.ts"
     ],
     "dependencies": [],
-    "issue": 232,
-    "order": 1,
+    "issue": 238,
+    "order": 2,
+    "required_checks": [
+     "Gitleaks",
+     "Test and build"
+    ]
+   },
+   {
+    "allowed_paths": [
+     "spec/v2-units.spec.ts"
+    ],
+    "dependencies": [],
+    "issue": 239,
+    "order": 3,
     "required_checks": [
      "Gitleaks",
      "Test and build"
@@ -52,5 +84,5 @@
    }
   ]
  },
- "spec_digest": "10fe84d918ac93e02211c1a889ac4f64aa8e40d00497b6f65ffed8c77e12d57c"
+ "spec_digest": "0496979095bf988aeb4741fe91b26db3a4655fb85a31cc245372b0731c13cb5c"
 }
