@@ -285,6 +285,31 @@ class SequentialAcceptanceTests(Engine):
         self.assertEqual(self.tick()["reason"], "queue_paused")
         self.assertEqual(self.cursor.posts, [237])
 
+    def test_next_task_needs_the_previous_merge_to_still_verify(self):
+        self.tick(steps=3)  # 237 DONE
+        green = self.target.get_json
+
+        def red(path, params=None):
+            out = green(path, params)
+            if path.endswith(f"/{sha('head', 237)}/check-runs"):
+                out["check_runs"][0]["conclusion"] = "failure"
+            return out
+
+        with patch.object(self.target, "get_json", red):
+            out = self.tick()
+        self.assertEqual(out["result"]["reason"], "launch_bundle_previous_queue_merge_unverified",
+                         out)
+        self.assertEqual((self.cursor.posts, self.phase()), ([237], "IDLE"))
+
+    def test_next_task_needs_protected_completion_evidence(self):
+        doc = self.queue()
+        for state in ("RUNNING", "DONE"):  # DONE without any recorded merge
+            doc = q.set_progress(self.store, 237, state, {},
+                                 expected_spec_digest=doc["spec_digest"])
+        out = self.tick()
+        self.assertEqual(out["result"]["reason"], "launch_bundle_previous_queue_pr_missing", out)
+        self.assertEqual((self.cursor.posts, self.phase()), ([], "IDLE"))
+
     def test_unauthorized_merger_never_advances_the_queue(self):
         self.tick(steps=2)  # dispatch, observe
         pr = self.target.prs[241]
