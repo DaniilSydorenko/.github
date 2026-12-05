@@ -366,3 +366,7 @@ Claude Code reported F1–F12 (four P0, eight P1); see PRs #265 and #266. These 
 Integration order: review and green #264, review #265 and verify combined main CI, then manually tick the existing authorized queue. Review #266 separately before production acceptance; in particular prove recovery history, singleton ownership, original bound exact-head evidence during post-merge reconciliation, and bounded time/retry behavior. No additional paid launches outside authorization. Haversine 3/3 and five-task LADVERO live acceptance remain mandatory; UI deferred.
 
 Audit limitations: original provider/ref failure not proven; provider scans grow with unarchived agents; ambiguous DISPATCHING without agent remains fail-closed; startingRef omission can HOLD; cron cadence not proven; pending-CI wait lacks dedicated test. Combined offline incident replay reported passing by Claude, not independently reproduced by coordinator. #265 adds GET-only retry, diagnostics and final authorization check. #266 adds crash recovery and structured summaries. Neither is yet integrated at this checkpoint.
+
+### Integration checkpoint
+
+#264 merged at `2636b01c9a2f41bbf064db23fe92f77cbbc80727` after corrected offline CI. #265 merged at `f38603bd0951e32e689896e3046162b7b4864113` after green PR CI; combined main source verified to retain replay proof, final authorization gate and diagnostics. Combined main CI and live acceptance remain pending. Queue revision 7 unchanged, #237/#238 DONE, #239 PENDING. #266 remains under independent security review.
