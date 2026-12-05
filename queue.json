@@ -34,13 +34,15 @@
   },
   "245": {
    "evidence": {
+    "bound_head": "29bda6d5d1d75e56db62637ffdc2ece458eadd4f",
+    "bound_pr": 252,
     "request_id": "seq-f5339eed43867fd3f8b556c879bcb096",
     "workflow_run_id": "47581499107"
    },
    "state": "RUNNING"
   }
  },
- "revision": 21,
+ "revision": 22,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
