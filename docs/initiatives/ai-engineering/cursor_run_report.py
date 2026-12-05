@@ -31,7 +31,7 @@ RULES = (
      r"release_reconciliation_mismatch|"
      r"lease_ref_exclusive|writer_credential|merged_without_green"),
     ("RETRYABLE",
-     r"RESERVATION_CANCELLED|after_reservation|provider_or_ref_changed|inventory_not_clear|evidence_unavailable|"
+     r"RESERVATION_CANCELLED|after_reservation|after_authorization_check|inventory_not_clear|evidence_unavailable|"
      r"preflight_unavailable|sha_unavailable|lease_state_unreadable|merge_outcome_unknown|"
      r"release_reconciliation_(inconclusive|unavailable)|github_read_unavailable|"
      r"queue_unreadable_during|starting_sha_unverifiable|lease_operation_failed|"

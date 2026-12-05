@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from cursor_pr_payload import existing_pr_payload, single_issue_payload
 from cursor_readonly import global_run_preflight
-from github_ref_lease import Controller, GitHubRefStore, LeaseError, agent_id_for
+from github_ref_lease import Controller, GitHubRefStore, LeaseError, RefConflict, agent_id_for
 from lease_ref_protection import REPO as LEASE_REPO, REF as LEASE_REF
 from lease_ruleset_candidate import ReadOnly as RulesetReader, public_readonly_probe
 from preview_one import preview_one
@@ -206,7 +206,7 @@ def _start_one_locked(*, request_id: str, target_url: str,
             cursor_reader, global_account_scope_verified=permit["verified_account_scope"]
         )
         audit_again, audit_reason = _audit(controller)
-        blocked = None
+        blocked, checked_sha = None, None
         if inv_again.get("status") == "BUSY":
             blocked = "provider_busy_after_reservation"
         elif inv_again.get("status") != "CLEAR":
@@ -214,13 +214,20 @@ def _start_one_locked(*, request_id: str, target_url: str,
         elif not audit_again:
             blocked = "lease_ref_audit_failed_after_reservation"
         elif final_gate is not None:
+            # DISPATCHING must CAS from the commit the authorization was read on.
+            checked_sha = controller.store.read().sha
             blocked = final_gate()
+        if blocked is None:
+            try:
+                controller.transition(request_id, "RESERVED", "DISPATCHING",
+                                      expected_sha=checked_sha)
+            except RefConflict:  # definitively not written, so no POST may follow
+                blocked = "lease_changed_after_authorization_check"
         if blocked is not None:
             controller.transition(request_id, "RESERVED", "IDLE")
             return _result("STOP", blocked, reservation_cancelled_before_post=True,
                            ref_audit_ok=audit_again, ref_audit_reason=audit_reason,
                            **_inventory_facts(inv_again))
-        controller.transition(request_id, "RESERVED", "DISPATCHING")
     except LeaseError as exc:
         return _result("STOP_LOCK_HELD", "lease_transition_unknown", lease_error=str(exc))
     # Never retry an ambiguous create, even if transport claims idempotence.

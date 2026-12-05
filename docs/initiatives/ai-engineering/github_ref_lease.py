@@ -149,7 +149,7 @@ class Controller:
         return "ACQUIRED"
 
     def transition(self, request_id: str, from_phase: str, to_phase: str,
-                   *, run_id: str | None = None) -> str:
+                   *, run_id: str | None = None, expected_sha: str | None = None) -> str:
         # Releasing a started run is never a plain transition: terminal Cursor/OpenHands
         # state and owner acceptance are external facts (see release_verified).
         if to_phase == "IDLE" and from_phase != "RESERVED":
@@ -166,6 +166,9 @@ class Controller:
             raise LeaseError("run id required")
         old = self.store.read()
         check_state(old.state)
+        if expected_sha is not None and old.sha != expected_sha:
+            # A decision was taken on another commit (e.g. a queue write since).
+            raise RefConflict("lease ref moved since it was checked")
         if old.state["request_id"] != request_id or old.state["phase"] != from_phase:
             raise LeaseError("owner/phase mismatch")
         nxt = {**old.state, "revision": old.state["revision"] + 1, "phase": to_phase}

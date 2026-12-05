@@ -17,7 +17,6 @@ from unittest.mock import patch
 
 import cursor_delivery_cycle as cycle
 import cursor_integration_exec
-import cursor_protected_dispatch as protected
 import cursor_queue as q
 import cursor_queue_ops as ops
 import cursor_run_report
@@ -31,8 +30,6 @@ from trusted_github_evidence import GitHubHTTPError
 
 URL = f"https://github.com/{REPO}/issues/237"
 RID = request_id_for_issue(REPO, 237)
-# Present once PR #265 (re-read of authorization after the scan) is in the tree.
-HAS_FINAL_GATE = hasattr(protected, "_final_authorization_gate")
 
 
 class Merging(Engine):
@@ -470,7 +467,6 @@ class ReplayProofSecurityTests(Engine):
                                        "revision": stale.state["revision"] + 1})
 
 
-@unittest.skipUnless(HAS_FINAL_GATE, "needs the post-reservation authorization re-read (PR #265)")
 class FinalAuthorizationTests(Engine):
     def during_third_scan(self, change):
         real = self.cursor.get_json
@@ -507,6 +503,29 @@ class FinalAuthorizationTests(Engine):
         self.addCleanup(patcher.stop)
         self.assertEqual(self.during_third_scan(patcher.start),
                          "managed_launch_queue_authorization_expired")
+
+    def test_queue_write_between_the_last_check_and_dispatching_is_never_posted(self):
+        real, fired = ops.dispatch_gate, []
+
+        def gate(doc, task, *args):
+            verdict = real(doc, task, *args)
+            if self.phase() == "RESERVED" and not fired:
+                fired.append(1)
+                self.control("stop")  # lands after the gate read the queue
+            return verdict
+
+        with patch.object(ops, "dispatch_gate", gate):
+            out = self.tick(steps=1)
+        self.assertTrue(fired)
+        self.assertEqual(out["result"]["reason"],
+                         "managed_launch_lease_changed_after_authorization_check", out)
+        self.assertEqual((self.cursor.posts, self.phase()), ([], "IDLE"))
+
+    def test_foreign_reservation_owner_cannot_pass_the_last_transition(self):
+        gate = Controller(self.store)
+        gate.acquire(RID, URL)
+        with self.assertRaises(LeaseError):
+            gate.transition(request_id_for_issue(REPO, 238), "RESERVED", "DISPATCHING")
 
     def test_the_spec_cannot_be_replaced_while_reserved(self):
         Controller(self.store).acquire(RID, URL)

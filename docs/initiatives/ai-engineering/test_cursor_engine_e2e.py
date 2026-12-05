@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
-import inspect
 import io
 import json
 import os
@@ -40,8 +39,6 @@ ISSUES = (237, 238, 239)
 PATHS = {237: "spec/v2-distance.spec.ts", 238: "spec/v2-nearest.spec.ts",
          239: "spec/v2-units.spec.ts"}
 CHECKS = ("Gitleaks", "Test and build")
-# Replay of a proven pre-POST cancellation also has to pass the earlier gate (PR #264).
-EARLY_GATE_RECOVERS = "proves_cancelled_reservation" in inspect.getsource(protected)
 ENV = {"GITHUB_REPOSITORY": "DaniilSydorenko/.github", "GITHUB_REF": "refs/heads/main",
        "GITHUB_WORKFLOW_REF": f"DaniilSydorenko/.github/{bt.TICK_WORKFLOW}@refs/heads/main",
        "GITHUB_EVENT_NAME": "schedule", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "77",
@@ -391,9 +388,8 @@ class InterruptionTests(Engine):
         rid = request_id_for_issue(REPO, 237)
         self.assertTrue(self.store.proves_cancelled_reservation(
             self.store.read(), rid, f"https://github.com/{REPO}/issues/237"))
-        if EARLY_GATE_RECOVERS:
-            self.finish()
-            self.assert_complete()
+        self.finish()
+        self.assert_complete()
 
 
 class PrePostRecoveryTests(Engine):
@@ -435,7 +431,6 @@ class PrePostRecoveryTests(Engine):
                               manual_approval=True)
         self.assertFalse(self.proof())
 
-    @unittest.skipUnless(EARLY_GATE_RECOVERS, "needs the early replay gate fix (PR #264)")
     def test_haversine_239_incident_recovers_after_a_failed_post_reservation_scan(self):
         # Scans: three per dispatch; the third of the third dispatch fails (#239).
         self.cursor.failing_scans = {9}
@@ -455,9 +450,10 @@ class ReportTests(Engine):
             self.tick()
             text = handle.read()
         self.assertIn("RETRYABLE (task delivered this run: no)", text)
+        self.assertIn("| reason_detail | Cursor HTTP 429 (body withheld) |", text)
         self.assertIn("| issue | 237 |", text)
         self.assertIn("| task_position | 1/3 |", text)
-        self.assertIn("| reason_code | managed_launch_provider", text)
+        self.assertIn("| reason_code | managed_launch_provider_inventory_unverified_after_reservation", text)
         self.assertNotIn("220", text.split("| issue |")[1].split("\n")[0])
 
     def test_classification(self):
