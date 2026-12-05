@@ -163,7 +163,7 @@ def _start_one_locked(*, request_id: str, target_url: str,
         return _result("BUSY" if inv.get("status") == "BUSY" else "STOP",
                        "cursor_global_inventory_not_clear")
     try:
-        acquired = controller.acquire(request_id, target_url)
+        acquired = controller.acquire(request_id, target_url, recover_pre_post=True)
     except LeaseError:
         return _result("STOP", "global_lease_unavailable")
     if acquired != "ACQUIRED":
@@ -172,9 +172,13 @@ def _start_one_locked(*, request_id: str, target_url: str,
         inv_again = global_run_preflight(
             cursor_reader, global_account_scope_verified=permit["verified_account_scope"]
         )
-        if inv_again.get("status") != "CLEAR" or not _trusted_lease_ref_audit(controller):
+        audit_again = _trusted_lease_ref_audit(controller)
+        if inv_again.get("status") != "CLEAR" or not audit_again:
             controller.transition(request_id, "RESERVED", "IDLE")
-            return _result("STOP", "provider_or_ref_changed_after_lease")
+            return _result("STOP", "provider_or_ref_changed_after_lease",
+                           inventory_status=inv_again.get("status"),
+                           inventory_reason=inv_again.get("reason"),
+                           ref_audit_ok=audit_again)
         controller.transition(request_id, "RESERVED", "DISPATCHING")
     except LeaseError:
         return _result("STOP_LOCK_HELD", "lease_transition_unknown")
