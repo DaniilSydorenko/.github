@@ -98,9 +98,11 @@ def from_environment() -> LiveCursorReadOnly:
 # Bounded parallel GETs; same evidence, same fail-closed result. 6 workers drew
 # RemoteDisconnected from the provider live (run 46144384113); 3 plus a retry pause.
 RUN_READ_CONCURRENCY = 3
-# Whole-scan bound. A dispatch scans three times inside a 25 minute job; about 290
-# agents took ~150 s per scan. Exceeding it is incomplete evidence, never CLEAR.
-SCAN_DEADLINE_S = 240.0
+# Whole-scan bound against a hung or throttled provider; exceeding it is incomplete
+# evidence, never CLEAR. It must not reject a merely slow scan: single-scan read-only
+# preflight steps with ~285 agents took 151-215 s, before any #265 retry backoff.
+# It does not guarantee the job limit; an interrupted dispatch is recoverable.
+SCAN_DEADLINE_S = 360.0
 
 
 def _read_run(api, ident: str, latest: str) -> dict:
