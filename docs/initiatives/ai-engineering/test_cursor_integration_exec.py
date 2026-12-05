@@ -36,15 +36,19 @@ class MergeTests(unittest.TestCase):
                                    decision=decision, allowed_paths=PATHS, **kw)
 
     def test_inert_while_the_policy_is_not_activated(self):
-        self.assertIs(pol.AUTO_INTEGRATION_ACTIVE, False)
-        t = Transport()
-        verdict = {"status": "INTEGRATION_ELIGIBLE", "exact_head": HEAD, "ci": "SUCCESS", "files": PATHS}
-        decision = pol.integration_decision(
-            policy={"integration": "low_risk_auto"}, control_state="ACTIVE", expired=False,
-            verdict=verdict, allowed_paths=PATHS, bound_head_sha=HEAD, branch_protection_verified=True)
-        self.assertEqual(decision["decision"], "AUTO_MERGE_ELIGIBLE")
-        self.assertEqual(self.call(t, decision)["reason"], "integration_not_activated_or_not_eligible")
-        self.assertEqual(t.puts, [])
+        old = pol.AUTO_INTEGRATION_ACTIVE
+        pol.AUTO_INTEGRATION_ACTIVE = False
+        try:
+            t = Transport()
+            verdict = {"status": "INTEGRATION_ELIGIBLE", "exact_head": HEAD, "ci": "SUCCESS", "files": PATHS}
+            decision = pol.integration_decision(
+                policy={"integration": "low_risk_auto"}, control_state="ACTIVE", expired=False,
+                verdict=verdict, allowed_paths=PATHS, bound_head_sha=HEAD, branch_protection_verified=True)
+            self.assertEqual(decision["decision"], "AUTO_MERGE_ELIGIBLE")
+            self.assertEqual(self.call(t, decision)["reason"], "integration_not_activated_or_not_eligible")
+            self.assertEqual(t.puts, [])
+        finally:
+            pol.AUTO_INTEGRATION_ACTIVE = old
 
     def test_merges_only_the_exact_head_when_activated(self):
         t = Transport()

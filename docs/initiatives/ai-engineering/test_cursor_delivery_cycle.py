@@ -1050,12 +1050,12 @@ class IntegrationReportTests(unittest.TestCase):
                   "parameters": {"required_status_checks": [{"context": "ci"}]}}] if protected else []
         return FakeGH({f"/repos/{TASK.repository}/rules/branches/{TASK.default_branch}": rules})
 
-    def test_eligible_but_never_may_merge_while_inert(self):
+    def test_eligible_and_may_merge_when_activated(self):
         from cursor_delivery_cycle import integration_report
         r = integration_report(self._doc(), TASK, self._gh(), self._verdict(list(TASK.allowed_paths)),
                                self.HEAD)
         self.assertEqual(r["decision"], "AUTO_MERGE_ELIGIBLE")
-        self.assertIs(r["may_merge"], False)
+        self.assertIs(r["may_merge"], True)
 
     def test_owner_only_expired_missing_doc_and_unverified_protection_do_not_pass(self):
         from cursor_delivery_cycle import integration_report
