@@ -33,11 +33,14 @@
    "state": "DONE"
   },
   "245": {
-   "evidence": {},
-   "state": "PENDING"
+   "evidence": {
+    "request_id": "seq-f5339eed43867fd3f8b556c879bcb096",
+    "workflow_run_id": "47581499107"
+   },
+   "state": "RUNNING"
   }
  },
- "revision": 20,
+ "revision": 21,
  "schema": 1,
  "spec": {
   "accept_subagent_risk": true,
