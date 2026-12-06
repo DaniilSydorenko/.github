@@ -1,0 +1,70 @@
+name: AI Engineering Lease Handover (public plane)
+
+# #232 migration. Owner workflow_dispatch only, behind the reviewer-gated lease
+# environment. "freeze" appends a MOVED marker: every public lease reader then stops.
+# "adopt" is the return path and is refused if private request ids would be published.
+# No Cursor credential, no provider call, no queue content in any output.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        required: true
+        type: choice
+        options: ['status', 'freeze', 'adopt']
+      expected_sha:
+        description: 'freeze: reviewed lease commit; adopt: reviewed marker commit of the other plane'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-eng-single-live-executor
+  cancel-in-progress: false
+
+jobs:
+  handover:
+    if: >-
+      github.repository == 'DaniilSydorenko/.github' &&
+      github.actor == 'DaniilSydorenko' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: ai-eng-lease-owner
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Mint lease-writer GitHub App token
+        if: inputs.action != 'status'
+        id: lease-app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.AI_ENG_WRITER_APP_ID }}
+          private-key: ${{ secrets.AI_ENG_WRITER_APP_PRIVATE_KEY }}
+          owner: DaniilSydorenko
+          repositories: .github
+          permission-contents: write
+      - name: Handover step
+        working-directory: docs/initiatives/ai-engineering
+        env:
+          AI_ENG_APPROVED_OPERATION: cursor-lease-handover
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AI_ENG_LEASE_WRITER_TOKEN: ${{ steps.lease-app.outputs.token }}
+          # Return path only: read access to the private plane, added by the owner for that run.
+          AI_ENG_HANDOVER_SOURCE_TOKEN: ${{ secrets.AI_ENG_HANDOVER_SOURCE_TOKEN }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_ACTION" in
+            status) args=(status) ;;
+            freeze) args=(freeze --expected-lease-sha "$INPUT_SHA") ;;
+            adopt) args=(adopt --expected-marker-sha "$INPUT_SHA") ;;
+          esac
+          python3 lease_handover.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
